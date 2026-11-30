@@ -346,12 +346,12 @@ jobs:
             const runnerId = process.env.RUNNER_ID;
             const driveRestored = process.env.DRIVE_RESTORED === "true";
             const driveRunId = Number(process.env.DRIVE_RESTORED_RUN_ID || 0);
-            const sourceRepository = process.env.SOURCE_REPOSITORY ||
-              context.repo.owner + "/" + context.repo.repo;
+            const currentRepository = context.repo.owner + "/" + context.repo.repo;
+            const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
             const sourceGithub = process.env.SOURCE_REPO_TOKEN
               ? require("@actions/github").getOctokit(process.env.SOURCE_REPO_TOKEN)
               : github;
-            const sourceApi = sourceRepository === context.repo.owner + "/" + context.repo.repo
+            const sourceApi = sourceRepository === currentRepository
               ? github
               : sourceGithub;
 
@@ -377,117 +377,121 @@ jobs:
               core.setOutput("head_branch", run.head_branch || "");
             }
 
-            // Drive remains preferred when it is the newest verified snapshot.
-            if (driveRestored && mode === "pinned") {
+            // Strict pinned mode means never advance to rolling artifacts.
+            if (mode === "pinned" && driveRestored) {
               clearArtifactSelection();
               core.notice("Google Drive snapshot is valid; keeping the restored Drive state.");
               return;
             }
 
-            if (mode === "pinned" && !driveRestored) {
-              const [owner, repo] = sourceRepository.split("/");
-              const runId = Number(process.env.SOURCE_RUN_ID);
-              const runNumber = Number(process.env.SOURCE_RUN_NUMBER);
-              const artifactId = Number(process.env.SOURCE_ARTIFACT_ID);
-
-              const runResponse = await sourceApi.rest.actions.getWorkflowRun({
-                owner, repo, run_id: runId
-              });
-              const selectedRun = runResponse.data;
-
-              if (Number(selectedRun.run_number) !== runNumber ||
-                  selectedRun.path !== process.env.SOURCE_WORKFLOW_PATH ||
-                  selectedRun.status !== "completed") {
-                throw new Error("Pinned recovery workflow run does not match the configured source.");
-              }
-
-              const artifactsResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
-                owner, repo, run_id: runId, per_page: 100
-              });
-              const pinnedArtifact = artifactsResponse.data.artifacts.find(item =>
-                String(item.id) === String(artifactId) &&
-                item.name === process.env.SOURCE_ARTIFACT_NAME &&
-                item.expired !== true
-              );
-              if (!pinnedArtifact) {
-                throw new Error("Pinned recovery artifact is missing or expired.");
-              }
-
-              selectArtifact(sourceRepository, selectedRun, pinnedArtifact, selectedRun.run_attempt || 1);
-              core.notice(
-                "Pinned recovery source verified: " + sourceRepository +
-                " run #" + runNumber + ", artifact " + pinnedArtifact.name +
-                " (ID " + pinnedArtifact.id + ")."
-              );
-              return;
-            }
-
-            if (mode !== "latest" && mode !== "pinned_then_latest") {
+            if (mode !== "latest" && mode !== "pinned_then_latest" && mode !== "pinned") {
               throw new Error("Unsupported restore mode: " + mode);
             }
 
-            // Search the target repository on every launch. If the latest
-            // artifact is newer than Drive's pointer, it represents a session
-            // whose Drive backup did not complete and must be restored instead.
-            const runsResponse = await github.rest.actions.listWorkflowRuns({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: "arch-remote.yml",
-              branch: process.env.TARGET_BRANCH,
-              status: "completed",
-              sort: "created",
-              direction: "desc",
-              per_page: 100
-            });
+            // Search both the active repository and configured source repository.
+            // This matters when the runner is launched from the fork but the
+            // management workflow lives in the primary repository (or vice versa).
+            const repositories = [
+              { name: currentRepository, api: github },
+              { name: sourceRepository, api: sourceApi }
+            ].filter((item, index, all) =>
+              all.findIndex(other => other.name === item.name) === index
+            );
 
-            let latestRun = null;
-            let latestArtifact = null;
-            let selectedAttempt = null;
+            let newest = null;
 
-            for (const candidate of runsResponse.data.workflow_runs) {
-              if (String(candidate.id) === String(context.runId)) continue;
-              if (candidate.path !== ".github/workflows/arch-remote.yml") continue;
+            if (mode !== "pinned") {
+              for (const entry of repositories) {
+                const [owner, repo] = entry.name.split("/");
+                let runsResponse;
 
-              const attempt = Number(candidate.run_attempt || 1);
-              const expectedName =
-                "linux-remote-workspace-" + runnerId +
-                "-" + candidate.id + "-" + attempt;
+                try {
+                  runsResponse = await entry.api.rest.actions.listWorkflowRuns({
+                    owner,
+                    repo,
+                    workflow_id: "arch-remote.yml",
+                    branch: process.env.TARGET_BRANCH,
+                    status: "completed",
+                    sort: "created",
+                    direction: "desc",
+                    per_page: 100
+                  });
+                } catch (error) {
+                  core.warning(
+                    "Could not list workflow runs in " + entry.name + ": " +
+                    (error.message || String(error))
+                  );
+                  continue;
+                }
 
-              const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                run_id: candidate.id,
-                per_page: 100
-              });
+                for (const candidate of runsResponse.data.workflow_runs) {
+                  if (String(candidate.id) === String(context.runId)) continue;
+                  if (candidate.path !== ".github/workflows/arch-remote.yml") continue;
 
-              const candidateArtifact = artifactsResponse.data.artifacts.find(item =>
-                item.name === expectedName && item.expired !== true
-              );
+                  const attempt = Number(candidate.run_attempt || 1);
+                  const expectedName =
+                    "linux-remote-workspace-" + runnerId +
+                    "-" + candidate.id + "-" + attempt;
 
-              if (candidateArtifact) {
-                latestRun = candidate;
-                latestArtifact = candidateArtifact;
-                selectedAttempt = attempt;
-                break;
+                  let artifactsResponse;
+                  try {
+                    artifactsResponse = await entry.api.rest.actions.listWorkflowRunArtifacts({
+                      owner,
+                      repo,
+                      run_id: candidate.id,
+                      per_page: 100
+                    });
+                  } catch (error) {
+                    core.warning(
+                      "Could not list artifacts for " + entry.name +
+                      " run #" + candidate.run_number + ": " +
+                      (error.message || String(error))
+                    );
+                    continue;
+                  }
+
+                  const artifact = artifactsResponse.data.artifacts.find(item =>
+                    item.name === expectedName && item.expired !== true
+                  );
+
+                  if (!artifact) continue;
+
+                  const candidateRecord = {
+                    repository: entry.name,
+                    run: candidate,
+                    artifact,
+                    attempt
+                  };
+
+                  if (!newest ||
+                      Date.parse(candidate.created_at) > Date.parse(newest.run.created_at) ||
+                      (candidate.created_at === newest.run.created_at &&
+                       Number(candidate.id) > Number(newest.run.id))) {
+                    newest = candidateRecord;
+                  }
+
+                  // Runs are already newest-first for this repository. The
+                  // first matching runner artifact is the best for that repo.
+                  break;
+                }
               }
             }
 
-            if (latestArtifact) {
+            if (newest) {
               const isNewerThanDrive =
-                !driveRestored || Number(latestRun.id) > driveRunId;
+                !driveRestored || Number(newest.run.id) > driveRunId;
 
               if (isNewerThanDrive) {
                 selectArtifact(
-                  context.repo.owner + "/" + context.repo.repo,
-                  latestRun,
-                  latestArtifact,
-                  selectedAttempt
+                  newest.repository,
+                  newest.run,
+                  newest.artifact,
+                  newest.attempt
                 );
                 core.notice(
-                  "Selected latest runner artifact " + latestArtifact.name +
-                  " (ID " + latestArtifact.id + ") from run #" +
-                  latestRun.run_number + ", attempt " + selectedAttempt +
-                  ". It is newer than the last verified Drive snapshot."
+                  "Selected newest runner artifact " + newest.artifact.name +
+                  " from " + newest.repository + " run #" + newest.run.run_number +
+                  " (artifact ID " + newest.artifact.id + ")."
                 );
                 return;
               }
@@ -496,71 +500,66 @@ jobs:
             if (driveRestored) {
               clearArtifactSelection();
               core.notice(
-                "The verified Google Drive snapshot is at least as new as the latest " +
-                "GitHub runner artifact. Keeping the Drive snapshot."
+                "Verified Google Drive snapshot is current; no newer matching runner artifact exists."
               );
               return;
             }
 
-            if (!latestArtifact && mode === "pinned_then_latest") {
-              // Bootstrap from the configured source artifact only when this
-              // target repository has never produced a runner artifact.
+            // Use the configured pinned artifact only when neither repository
+            // has a matching runner-specific artifact available.
+            if (mode === "pinned_then_latest") {
               const [sourceOwner, sourceRepo] = sourceRepository.split("/");
               const sourceRunId = Number(process.env.SOURCE_RUN_ID);
               const sourceRunNumber = Number(process.env.SOURCE_RUN_NUMBER);
               const sourceArtifactId = Number(process.env.SOURCE_ARTIFACT_ID);
 
-              const sourceRunResponse = await sourceApi.rest.actions.getWorkflowRun({
+              const runResponse = await sourceApi.rest.actions.getWorkflowRun({
                 owner: sourceOwner,
                 repo: sourceRepo,
                 run_id: sourceRunId
               });
-              const sourceRun = sourceRunResponse.data;
+              const sourceRun = runResponse.data;
 
               if (Number(sourceRun.run_number) !== sourceRunNumber ||
                   sourceRun.path !== process.env.SOURCE_WORKFLOW_PATH ||
                   sourceRun.status !== "completed") {
-                throw new Error("Pinned bootstrap workflow run does not match the configured source.");
+                throw new Error("Pinned bootstrap workflow run does not match configuration.");
               }
 
-              const sourceArtifactsResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
+              const artifactsResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
                 owner: sourceOwner,
                 repo: sourceRepo,
                 run_id: sourceRunId,
                 per_page: 100
               });
-              const sourceArtifact = sourceArtifactsResponse.data.artifacts.find(item =>
+              const pinnedArtifact = artifactsResponse.data.artifacts.find(item =>
                 String(item.id) === String(sourceArtifactId) &&
                 item.name === process.env.SOURCE_ARTIFACT_NAME &&
                 item.expired !== true
               );
 
-              if (!sourceArtifact) {
-                throw new Error(
-                  "Pinned bootstrap artifact " + sourceArtifactId + " is missing or expired."
-                );
+              if (!pinnedArtifact) {
+                throw new Error("Pinned bootstrap artifact is missing or expired.");
               }
 
               selectArtifact(
                 sourceRepository,
                 sourceRun,
-                sourceArtifact,
+                pinnedArtifact,
                 sourceRun.run_attempt || 1
               );
               core.notice(
-                "No Drive snapshot or target runner artifact exists; using bootstrap " +
-                sourceRepository + " run #" + sourceRunNumber +
-                ", artifact " + sourceArtifact.name + " (ID " + sourceArtifact.id + ")."
+                "No Drive snapshot or newer runner artifact was found. " +
+                "Using pinned bootstrap " + sourceRepository + " run #" +
+                sourceRunNumber + ", artifact " + pinnedArtifact.name + "."
               );
               return;
             }
 
-            if (!latestArtifact) {
-              throw new Error(
-                "No valid Drive snapshot and no unexpired runner artifact were found for " +
-                runnerId + ". Refusing to start with an empty workspace."
-              );
-            }
+            throw new Error(
+              "No valid Drive snapshot and no unexpired runner artifact were found for " +
+              runnerId + ". Refusing to start with an empty workspace."
+            );
       - name: Download Exact Previous Workspace Artifact
         if: steps.previous.outputs.artifact_id != ''
         uses: actions/download-artifact@v4
