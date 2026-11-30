@@ -26,12 +26,12 @@ jobs:
       - name: Configure Google Drive Backup
         id: drive
         env:
-          RCLONE_CONFIG_B64: \${{ secrets.RCLONE_CONFIG_B64 }}
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
         run: |
           set -euo pipefail
           echo "enabled=false" >> "$GITHUB_OUTPUT"
 
-          if [ -z "\${RCLONE_CONFIG_B64//[[:space:]]/}" ]; then
+          if [ -z "${RCLONE_CONFIG_B64//[[:space:]]/}" ]; then
             echo "::notice::Google Drive backup is not configured. GitHub Artifact persistence remains active."
             exit 0
           fi
@@ -360,7 +360,7 @@ jobs:
             snapshot-manifest.json
             checksums.sha256
           )
-          for filename in "\${REQUIRED_FILES[@]}"; do
+          for filename in "${REQUIRED_FILES[@]}"; do
             if [ ! -s "$RESTORE_DIR/$filename" ]; then
               echo "::warning::Google Drive snapshot is missing $filename. Keeping the GitHub Artifact restore."
               rm -rf "$RESTORE_DIR"
@@ -1132,8 +1132,8 @@ jobs:
                 sort -Vr || true
             )
 
-            if (( \${#SNAPSHOT_DIRS[@]} > 3 )); then
-              for old_snapshot in "\${SNAPSHOT_DIRS[@]:3}"; do
+            if (( ${#SNAPSHOT_DIRS[@]} > 3 )); then
+              for old_snapshot in "${SNAPSHOT_DIRS[@]:3}"; do
                 echo "Pruning old Google Drive snapshot: $old_snapshot"
                 rclone purge "$REMOTE_ROOT/snapshots/$old_snapshot" || \
                   echo "::warning::Could not prune old snapshot $old_snapshot."
