@@ -67,7 +67,7 @@ jobs:
           restore = config["restore"]
           mode = str(restore.get("mode", "latest"))
           if mode not in ("pinned", "pinned_then_latest", "latest"):
-              raise SystemExit("restore.mode must be pinned or latest")
+              raise SystemExit("restore.mode must be pinned, pinned_then_latest, or latest")
           source_repository = str(restore.get("source_repository", ""))
           if mode == "pinned" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source_repository):
               raise SystemExit("Pinned restore requires source_repository in owner/repo form")
@@ -77,9 +77,9 @@ jobs:
           artifact_id = str(restore.get("github_artifact_id") or "")
           artifact_name = str(restore.get("github_artifact_name") or "")
           workflow_path = str(restore.get("workflow_path") or ".github/workflows/arch-remote.yml")
-          if mode == "pinned":
+          if mode in ("pinned", "pinned_then_latest"):
               if not (run_number.isdigit() and run_id.isdigit() and artifact_id.isdigit() and artifact_name):
-                  raise SystemExit("Pinned restore requires run number, run ID, artifact ID, and artifact name")
+                  raise SystemExit("Pinned recovery requires run number, run ID, artifact ID, and artifact name")
               if not workflow_path.startswith(".github/workflows/"):
                   raise SystemExit("restore.workflow_path must be under .github/workflows")
 
@@ -405,42 +405,37 @@ jobs:
               per_page: 100
             });
 
-            // Only inspect the immediately previous completed runner session.
-            // Do not silently fall back to an older artifact if this run did
-            // not produce one; that is how stale workspaces get resurrected.
-            const latestRun = runsResponse.data.workflow_runs.find(
-              run => String(run.id) !== String(context.runId)
-            );
+            // Search backward for the newest completed run that actually has
+            // an artifact belonging to this runner ID. Ignore workflow-file
+            // update runs and other runs that never uploaded runner state.
+            let latestRun = null;
+            let artifact = null;
 
-            if (!latestRun) {
-              core.setOutput("run_id", "");
-              core.setOutput("artifact_id", "");
-              core.notice("No previous completed arch-remote.yml run exists on this branch.");
-              return;
+            for (const candidate of runsResponse.data.workflow_runs) {
+              if (String(candidate.id) === String(context.runId)) continue;
+
+              const attempt = Number(candidate.run_attempt || 1);
+              const expectedName =
+                "linux-remote-workspace-" + process.env.RUNNER_ID +
+                "-" + candidate.id + "-" + attempt;
+
+              const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: candidate.id,
+                per_page: 100
+              });
+
+              const candidateArtifact = artifactsResponse.data.artifacts.find(item =>
+                item.name === expectedName && item.expired !== true
+              );
+
+              if (candidateArtifact) {
+                latestRun = candidate;
+                artifact = candidateArtifact;
+                break;
+              }
             }
-
-            const attempt = Number(latestRun.run_attempt || 1);
-            const expectedName =
-              "linux-remote-workspace-" + process.env.RUNNER_ID + "-" + latestRun.id + "-" + attempt;
-
-            const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              run_id: latestRun.id,
-              per_page: 100
-            });
-
-            const usable = artifactsResponse.data.artifacts.filter(
-              item => item.expired !== true
-            );
-
-            // New artifacts are isolated by runner ID, run ID, and attempt.
-            // Never fall back to another runner profile.
-            let artifact = usable
-              .filter(item => item.name === expectedName)
-              .sort((a, b) =>
-                Date.parse(b.created_at) - Date.parse(a.created_at)
-              )[0];
 
             if (!artifact && mode === "pinned_then_latest") {
               // First run for this runner ID: bootstrap from the exact pinned
