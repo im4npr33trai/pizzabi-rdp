@@ -44,6 +44,8 @@ jobs:
               raise SystemExit("runner.id contains unsupported characters")
 
           storage = config["storage"]
+          if storage.get("provider") != "google_drive":
+              raise SystemExit("This workflow currently supports storage.provider='google_drive'")
           remote = str(storage.get("remote_name", "gdrive"))
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", remote):
               raise SystemExit("storage.remote_name is invalid")
@@ -137,7 +139,7 @@ jobs:
 
           if ! timeout 45s rclone lsf "${DRIVE_ROOT%%:*}:" --max-depth 1 >/dev/null 2>&1; then
             rm -f "$RCLONE_CONFIG"
-            echo "::warning::Google Drive authentication failed or the rclone remote is not named gdrive. Continuing with GitHub Artifact persistence."
+            echo "::warning::Google Drive authentication failed or the configured rclone remote is unavailable. Continuing with GitHub Artifact persistence."
             exit 0
           fi
 
@@ -314,6 +316,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
           SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
           SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
@@ -418,7 +421,7 @@ jobs:
 
             const attempt = Number(latestRun.run_attempt || 1);
             const expectedName =
-              "linux-remote-workspace-" + latestRun.id + "-" + attempt;
+              "linux-remote-workspace-" + process.env.RUNNER_ID + "-" + latestRun.id + "-" + attempt;
 
             const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
               owner: context.repo.owner,
@@ -431,22 +434,13 @@ jobs:
               item => item.expired !== true
             );
 
-            // New artifacts are unique to run ID + attempt. Accept the old
-            // fixed name only for legacy first-attempt runs created before
-            // unique naming was introduced.
+            // New artifacts are isolated by runner ID, run ID, and attempt.
+            // Never fall back to another runner profile.
             let artifact = usable
               .filter(item => item.name === expectedName)
               .sort((a, b) =>
                 Date.parse(b.created_at) - Date.parse(a.created_at)
               )[0];
-
-            if (!artifact && attempt === 1) {
-              artifact = usable
-                .filter(item => item.name === "linux-remote-workspace")
-                .sort((a, b) =>
-                  Date.parse(b.created_at) - Date.parse(a.created_at)
-                )[0];
-            }
 
             if (!artifact) {
               core.setOutput("run_id", "");
@@ -1187,7 +1181,7 @@ jobs:
 
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
-            "artifact_name": "linux-remote-workspace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT",
+            "artifact_name": "linux-remote-workspace-$RUNNER_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT",
             "runner_id": "$RUNNER_ID",
             "run_id": "$GITHUB_RUN_ID",
             "run_number": "$GITHUB_RUN_NUMBER",
@@ -1278,7 +1272,7 @@ jobs:
           rclone copyto "$RUNNER_TEMP/google-drive-latest.json" "$REMOTE_ROOT/$LATEST_POINTER"
           echo "Google Drive latest pointer updated to $SNAPSHOT_NAME."
 
-          # Keep the latest two snapshots to limit free Drive usage.
+          # Keep only the configured number of snapshots for this runner ID.
           if SNAPSHOT_LIST="$(rclone lsf "$REMOTE_ROOT/$SNAPSHOTS_FOLDER" --dirs-only)"; then
             printf '%s\n' "$SNAPSHOT_LIST" |
               sed 's:/$::' |
@@ -1301,7 +1295,7 @@ jobs:
         if: always() && steps.snapshot.outputs.created == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: linux-remote-workspace-${{ github.run_id }}-${{ github.run_attempt }}
+          name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/workspace.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
