@@ -651,7 +651,7 @@ jobs:
         id: cleanup
         if: always()
         run: |
-          set -uo pipefail
+          set -euo pipefail
 
           HOST_UID="$(id -u)"
           HOST_GID="$(id -g)"
