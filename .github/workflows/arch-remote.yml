@@ -259,7 +259,7 @@ jobs:
             fi
           done
 
-          if ! python3 - "$POINTER_FILE" "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
+          if ! python3 - "$POINTER_FILE" "$RESTORE_DIR/snapshot-manifest.json" "$RUNNER_ID" <<'PY'
           import json
           import sys
 
@@ -267,18 +267,18 @@ jobs:
               pointer = json.load(handle)
           with open(sys.argv[2], encoding="utf-8") as handle:
               manifest = json.load(handle)
+          expected_runner_id = sys.argv[3]
+
+          if str(pointer.get("runner_id", "")) != expected_runner_id:
+              raise SystemExit("Google Drive pointer runner_id mismatch")
+          if str(manifest.get("runner_id", "")) != expected_runner_id:
+              raise SystemExit("Google Drive manifest runner_id mismatch")
 
           for key in ("run_id", "run_number", "run_attempt", "sha"):
               if str(pointer.get(key, "")) != str(manifest.get(key, "")):
                   raise SystemExit(f"Google Drive pointer/manifest mismatch for {key}")
 
-          print(
-              "Google Drive snapshot manifest verified:",
-              f"run #{manifest.get('run_number', 'unknown')},",
-              f"attempt {manifest.get('run_attempt', 'unknown')},",
-              f"commit {manifest.get('sha', 'unknown')},",
-              f"created {manifest.get('created_at', 'unknown')}",
-          )
+          print("Verified snapshot for runner:", expected_runner_id)
           PY
           then
             echo "::warning::Google Drive snapshot manifest validation failed. Keeping the GitHub Artifact restore."
@@ -1105,7 +1105,9 @@ jobs:
         id: snapshot
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
-        if: always() && steps.cleanup.outcome == 'success' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
+        if: always() && steps.cleanup.outcome == 'success' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
+        env:
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
         run: |
           set -euo pipefail
           if [ ! -d "$RUNNER_TEMP/remote-workspace" ]; then
@@ -1186,6 +1188,7 @@ jobs:
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
             "artifact_name": "linux-remote-workspace-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT",
+            "runner_id": "$RUNNER_ID",
             "run_id": "$GITHUB_RUN_ID",
             "run_number": "$GITHUB_RUN_NUMBER",
             "run_attempt": "$GITHUB_RUN_ATTEMPT",
@@ -1212,11 +1215,17 @@ jobs:
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup
         if: always() && steps.snapshot.outputs.created == 'true' && steps.drive.outputs.enabled == 'true'
+        env:
+          DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
+          SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
+          LATEST_POINTER: ${{ steps.persistence.outputs.latest_pointer }}
+          RETENTION_COUNT: ${{ steps.persistence.outputs.retention_count }}
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
         run: |
           set -euo pipefail
-          REMOTE_ROOT="gdrive:pizzabi-rdp"
+          REMOTE_ROOT="$DRIVE_ROOT"
           SNAPSHOT_NAME="run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          REMOTE_SNAPSHOT="$REMOTE_ROOT/snapshots/$SNAPSHOT_NAME"
+          REMOTE_SNAPSHOT="$REMOTE_ROOT/$SNAPSHOTS_FOLDER/$SNAPSHOT_NAME"
           UPLOAD_DIR="$RUNNER_TEMP/google-drive-upload"
           mkdir -p "$UPLOAD_DIR"
 
@@ -1248,8 +1257,9 @@ jobs:
 
           payload = {
               "format_version": 1,
+              "runner_id": os.environ["RUNNER_ID"],
               "snapshot_dir": (
-                  f"snapshots/run-{os.environ['GITHUB_RUN_ID']}-"
+                  f"{os.environ['SNAPSHOTS_FOLDER']}/run-{os.environ['GITHUB_RUN_ID']}-"
                   f"{os.environ['GITHUB_RUN_ATTEMPT']}"
               ),
               "run_id": os.environ["GITHUB_RUN_ID"],
@@ -1265,20 +1275,20 @@ jobs:
               handle.write("\n")
           PY
 
-          rclone copyto "$RUNNER_TEMP/google-drive-latest.json" "$REMOTE_ROOT/latest.json"
+          rclone copyto "$RUNNER_TEMP/google-drive-latest.json" "$REMOTE_ROOT/$LATEST_POINTER"
           echo "Google Drive latest pointer updated to $SNAPSHOT_NAME."
 
           # Keep the latest two snapshots to limit free Drive usage.
-          if SNAPSHOT_LIST="$(rclone lsf "$REMOTE_ROOT/snapshots" --dirs-only)"; then
+          if SNAPSHOT_LIST="$(rclone lsf "$REMOTE_ROOT/$SNAPSHOTS_FOLDER" --dirs-only)"; then
             printf '%s\n' "$SNAPSHOT_LIST" |
               sed 's:/$::' |
               grep -E '^run-[0-9]+-[0-9]+$' |
               sort -Vr |
-              tail -n +3 |
+              tail -n "+$((RETENTION_COUNT + 1))" |
               while IFS= read -r old_snapshot; do
                 [ -n "$old_snapshot" ] || continue
                 echo "Pruning old Google Drive snapshot: $old_snapshot"
-                rclone purge "$REMOTE_ROOT/snapshots/$old_snapshot" || \
+                rclone purge "$REMOTE_ROOT/$SNAPSHOTS_FOLDER/$old_snapshot" || \
                   echo "::warning::Could not prune old snapshot $old_snapshot."
               done
           else
@@ -1299,6 +1309,7 @@ jobs:
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
+            ${{ runner.temp }}/checksums.sha256
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
