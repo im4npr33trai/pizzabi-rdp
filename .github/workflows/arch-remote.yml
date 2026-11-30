@@ -14,9 +14,12 @@ concurrency:
 jobs:
   secure-ssh:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 360
 
     steps:
+      - name: Record Job Start Time
+        run: echo "JOB_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -121,7 +124,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
-          mkdir -p "$RUNNER_TEMP/remote-rustup-home"
 
       - name: Download Exact Previous Workspace Artifact
         if: steps.previous.outputs.artifact_id != ''
@@ -226,13 +228,12 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data herdr-config cargo-home rustup-home; do
+          for state in claude-data herdr-config cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
-              rustup-home) target="$RUNNER_TEMP/remote-rustup-home" ;;
             esac
 
             if [ -f "$archive" ]; then
@@ -272,7 +273,6 @@ jobs:
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
             --volume "$RUNNER_TEMP/remote-cargo-home:/cargo-home"
-            --volume "$RUNNER_TEMP/remote-rustup-home:/rustup-home"
           )
 
           # Expose the host Docker daemon when the runner provides its socket.
@@ -318,7 +318,7 @@ jobs:
             clang lldb vim nano tmux htop btop ripgrep fd-find bat tree fzf \
             zsh fish neovim jq procps iproute2 iputils-ping netcat-openbsd \
             python3 python3-pip python3-venv \
-            openjdk-21-jdk \
+            openjdk-21-jdk pigz \
             docker.io docker-compose-v2 \
             qemu-kvm cpu-checker libvirt-daemon-system libvirt-clients bridge-utils
 
@@ -340,17 +340,16 @@ jobs:
 
           mkdir -p /run/sshd /workspace /home/remote/.ssh \
             /home/remote/Downloads /home/remote/Projects /home/remote/.local/bin \
-            /home/remote/.local/share /home/remote/.config \
-            /claude-data /herdr-config /cargo-home /rustup-home
+            /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
+            /claude-data /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
-            /claude-data /herdr-config /cargo-home /rustup-home
+            /claude-data /herdr-config /cargo-home
 
-          # Persist Claude settings, Herdr configuration, Cargo-installed tools,
-          # and Rust toolchains outside the ephemeral container filesystem.
+          # Persist Claude settings, Herdr configuration and Cargo-installed tools.
+          # Recreate Rust toolchains per session instead of storing ~/.rustup.
           ln -sfn /claude-data /home/remote/.claude
           ln -sfn /herdr-config /home/remote/.config/herdr
           ln -sfn /cargo-home /home/remote/.cargo
-          ln -sfn /rustup-home /home/remote/.rustup
 
           chmod 700 /home/remote/.ssh
           ssh-keygen -A
@@ -437,6 +436,26 @@ jobs:
           ANDROID_ENV
           chmod 644 /etc/profile.d/remote-android.sh
           chown -R remote:remote /home/remote/Android
+
+          log "Preparing Rust stable toolchain (toolchains are session-local)..."
+          su - remote -s /bin/bash -c '
+            set -euo pipefail
+            source /etc/profile.d/remote-android.sh
+            export CARGO_HOME="$HOME/.cargo"
+            export RUSTUP_HOME="$HOME/.rustup"
+            export PATH="$CARGO_HOME/bin:$HOME/.local/bin:$PATH"
+
+            if ! command -v rustup >/dev/null 2>&1; then
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
+                sh -s -- -y --profile minimal --default-toolchain stable
+            else
+              rustup toolchain install stable --profile minimal
+              rustup default stable
+            fi
+
+            rustc --version
+            cargo --version
+          '
 
           log "Installing Android SDK API 36 packages and accepting licenses..."
           su - remote -s /bin/bash -c '
@@ -587,7 +606,7 @@ jobs:
           echo "Claude config: /home/remote/.claude (credentials excluded from artifact)"
           echo "Herdr config:  /home/remote/.config/herdr (persisted)"
           echo "Cargo tools:   /home/remote/.cargo/bin (persisted)"
-          echo "Rust toolchain:/home/remote/.rustup (persisted)"
+          echo "Rust toolchain: /home/remote/.rustup (reinstalled per session)"
           echo "Generated workspace build folders are removed before snapshot."
           echo
           echo "SSH:"
@@ -600,17 +619,36 @@ jobs:
           echo "zed ssh://remote@pizzabi-runner:2222/workspace"
           echo "========================================"
 
-          while true; do
-            if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null)" != "true" ]; then
-              echo "Remote container stopped unexpectedly."
-              docker logs linux-remote || true
-              exit 1
-            fi
-            echo "[$(date -Is)] Headless Ubuntu session is running."
-            sleep 300
-          done
+          JOB_TIMEOUT_SECONDS=$((360 * 60))
+          FINALIZATION_RESERVE_SECONDS=$((75 * 60))
+          NOW_EPOCH="$(date +%s)"
+          JOB_ELAPSED_SECONDS=$((NOW_EPOCH - JOB_STARTED_EPOCH))
+          SESSION_BUDGET_SECONDS=$((JOB_TIMEOUT_SECONDS - JOB_ELAPSED_SECONDS - FINALIZATION_RESERVE_SECONDS))
+
+          if (( SESSION_BUDGET_SECONDS <= 0 )); then
+            echo "::warning::Setup used the available session budget. Starting cleanup and snapshot immediately."
+          else
+            echo "Remote session budget: $((SESSION_BUDGET_SECONDS / 60)) minutes."
+            SESSION_END=$((SECONDS + SESSION_BUDGET_SECONDS))
+
+            while (( SECONDS < SESSION_END )); do
+              if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null)" != "true" ]; then
+                echo "Remote container stopped unexpectedly."
+                docker logs linux-remote || true
+                exit 1
+              fi
+
+              REMAINING=$((SESSION_END - SECONDS))
+              SLEEP_FOR=$(( REMAINING < 300 ? REMAINING : 300 ))
+              echo "[$(date -Is)] Headless Ubuntu session is running; $((REMAINING / 60)) minutes remain."
+              sleep "$SLEEP_FOR"
+            done
+          fi
+
+          echo "Session window ended. Starting graceful cleanup and snapshot."
 
       - name: Cleanup Generated Workspace and Cargo Build Caches
+        id: cleanup
         if: always()
         run: |
           set -uo pipefail
@@ -661,14 +699,28 @@ jobs:
               -print -delete || true
           fi
 
-          # Keep installed Cargo executables and Rust toolchains, but discard
-          # the regenerable registry and Git download caches.
+          # Keep installed Cargo executables and metadata, but discard regenerable
+          # registry/Git download caches. Rustup toolchains are recreated at startup.
           rm -rf /cargo-home/registry /cargo-home/git || true
 
-          # The next step archives files on the GitHub host. Transfer ownership
-          # of mounted data to that host runner so even mode-0600 files are readable.
+          LEFTOVER_BUILDS="$(find /workspace -type d \( \
+            -name target -o -name node_modules -o -name .next -o -name .turbo \
+            -name dist -o -name build -o -name .gradle \
+            -o -name __pycache__ -o -name .cache \
+          \) -print -quit 2>/dev/null || true)"
+          if [ -n "$LEFTOVER_BUILDS" ]; then
+            echo "::error::Generated build directory remains after cleanup: $LEFTOVER_BUILDS"
+            exit 1
+          fi
+
+          echo "Workspace size after cleanup:"
+          du -sh /workspace || true
+          echo "Largest workspace directories after cleanup:"
+          du -x -h --max-depth=2 /workspace 2>/dev/null | sort -h | tail -25 || true
+
+          # Transfer mounted data ownership to the host runner for archive reads.
           chown -R "$HOST_UID:$HOST_GID" \
-            /workspace /claude-data /herdr-config /cargo-home /rustup-home \
+            /workspace /claude-data /herdr-config /cargo-home \
             /home/remote/.local/share/opencode 2>/dev/null || true
           CONTAINER_CLEANUP
           else
@@ -691,8 +743,7 @@ jobs:
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-claude-data" \
               "$RUNNER_TEMP/remote-herdr-config" \
-              "$RUNNER_TEMP/remote-cargo-home" \
-              "$RUNNER_TEMP/remote-rustup-home" || true
+              "$RUNNER_TEMP/remote-cargo-home" || true
           fi
 
           echo "Cleanup finished. Project sources and installed tools are retained."
@@ -701,40 +752,77 @@ jobs:
         id: snapshot
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
-        if: always() && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
+        if: always() && steps.cleanup.outcome == 'success' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
         run: |
           set -euo pipefail
           if [ ! -d "$RUNNER_TEMP/remote-workspace" ]; then
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          tar -czf "$RUNNER_TEMP/workspace.tar.gz" \
-            -C "$RUNNER_TEMP/remote-workspace" .
+          COMPRESSOR=pigz
+          COMPRESSOR_ARGS=(-1 -p "$(nproc)")
 
-          tar -czf "$RUNNER_TEMP/opencode-data.tar.gz" \
-            -C "$RUNNER_TEMP/remote-opencode-data" .
+          snapshot_archive() {
+            local name="$1"
+            local source_dir="$2"
+            shift 2
 
-          # Claude settings, plugins, agents and commands persist, but never
-          # store the Linux Claude login token in a GitHub Actions artifact.
-          tar --exclude='./.credentials.json' \
+            local output="$RUNNER_TEMP/$name.tar.gz"
+            local started
+            started="$(date +%s)"
+
+            echo "::group::Snapshot $name"
+            echo "Source directory: $source_dir"
+            du -sh "$source_dir" || true
+
+            tar "$@" -cf - -C "$source_dir" . |
+              "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$output"
+
+            echo "Archive size: $(du -h "$output" | cut -f1)"
+            echo "Archive duration: $(( $(date +%s) - started )) seconds"
+            echo "::endgroup::"
+          }
+
+          # Build outputs are excluded again at archive time as a safety net.
+          snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" \
+            --exclude=target --exclude='*/target' \
+            --exclude=node_modules --exclude='*/node_modules' \
+            --exclude=.next --exclude='*/.next' \
+            --exclude=.turbo --exclude='*/.turbo' \
+            --exclude=dist --exclude='*/dist' \
+            --exclude=build --exclude='*/build' \
+            --exclude=.gradle --exclude='*/.gradle' \
+            --exclude=.cache --exclude='*/.cache' \
+            --exclude=.parcel-cache --exclude='*/.parcel-cache' \
+            --exclude=.vite --exclude='*/.vite' \
+            --exclude=.svelte-kit --exclude='*/.svelte-kit' \
+            --exclude=.angular --exclude='*/.angular' \
+            --exclude=.dart_tool --exclude='*/.dart_tool' \
+            --exclude=coverage --exclude='*/coverage' \
+            --exclude=out --exclude='*/out' \
+            --exclude=__pycache__ --exclude='*/__pycache__' \
+            --exclude=.pytest_cache --exclude='*/.pytest_cache' \
+            --exclude=.mypy_cache --exclude='*/.mypy_cache' \
+            --exclude=.ruff_cache --exclude='*/.ruff_cache' \
+            --exclude=.venv --exclude='*/.venv' \
+            --exclude=venv --exclude='*/venv' \
+            --exclude=CMakeFiles --exclude='*/CMakeFiles' \
+            --exclude=cmake-build-debug --exclude='*/cmake-build-debug' \
+            --exclude=cmake-build-release --exclude='*/cmake-build-release'
+
+          snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
+
+          snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data" \
+            --exclude='./.credentials.json' \
             --exclude='.credentials.json' \
-            --exclude='*/.credentials.json' \
-            -czf "$RUNNER_TEMP/claude-data.tar.gz" \
-            -C "$RUNNER_TEMP/remote-claude-data" .
+            --exclude='*/.credentials.json'
 
-          tar -czf "$RUNNER_TEMP/herdr-config.tar.gz" \
-            -C "$RUNNER_TEMP/remote-herdr-config" .
+          snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
 
-          # Preserve Cargo-installed binaries and metadata, excluding registry
-          # credentials should a private registry have been configured.
-          tar --exclude='./credentials.toml' \
+          snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home" \
+            --exclude='./credentials.toml' \
             --exclude='credentials.toml' \
-            --exclude='*/credentials.toml' \
-            -czf "$RUNNER_TEMP/cargo-home.tar.gz" \
-            -C "$RUNNER_TEMP/remote-cargo-home" .
-
-          tar -czf "$RUNNER_TEMP/rustup-home.tar.gz" \
-            -C "$RUNNER_TEMP/remote-rustup-home" .
+            --exclude='*/credentials.toml'
 
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
@@ -761,11 +849,10 @@ jobs:
             ${{ runner.temp }}/claude-data.tar.gz
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
-            ${{ runner.temp }}/rustup-home.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
           if-no-files-found: error
           retention-days: 30
-          compression-level: 3
+          compression-level: 0
 
       - name: Cleanup Ubuntu Container
         if: always()
