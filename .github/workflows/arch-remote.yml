@@ -149,13 +149,248 @@ jobs:
           echo "enabled=true" >> "$GITHUB_OUTPUT"
           echo "Google Drive backup is configured and reachable."
 
+      - name: Prepare Persistent Directories
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/remote-workspace"
+          mkdir -p "$RUNNER_TEMP/remote-opencode-data"
+          mkdir -p "$RUNNER_TEMP/remote-claude-data"
+          mkdir -p "$RUNNER_TEMP/remote-herdr-config"
+          mkdir -p "$RUNNER_TEMP/remote-cargo-home"
+
+      - name: Restore Google Drive Snapshot
+        id: drive_restore
+        if: steps.drive.outputs.enabled == 'true'
+        env:
+          DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
+          SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
+          LATEST_POINTER: ${{ steps.persistence.outputs.latest_pointer }}
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+        run: |
+          set -euo pipefail
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+          REMOTE_ROOT="$DRIVE_ROOT"
+          ROOT_FILES="$RUNNER_TEMP/google-drive-root-files.txt"
+          POINTER_FILE="$RUNNER_TEMP/google-drive-latest.json"
+          RESTORE_DIR="$RUNNER_TEMP/google-drive-restore"
+
+          # The Drive folder is created during configuration. A missing pointer
+          # means this is the first Drive-backed session; retain artifact restore.
+          if ! rclone lsf "$REMOTE_ROOT" --files-only > "$ROOT_FILES"; then
+            echo "::warning::Could not list the Google Drive backup folder. Keeping the GitHub Artifact restore, if available."
+            exit 0
+          fi
+
+          if ! grep -Fxq "$LATEST_POINTER" "$ROOT_FILES"; then
+            echo "No Google Drive snapshot exists yet. The existing artifact restore, if any, remains in place."
+            exit 0
+          fi
+
+          if ! rclone copyto "$REMOTE_ROOT/$LATEST_POINTER" "$POINTER_FILE"; then
+            echo "::warning::Could not download the Google Drive latest pointer. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          if ! SNAPSHOT_DIR="$(python3 - "$POINTER_FILE" "$SNAPSHOTS_FOLDER" "$RUNNER_ID" <<'PY'
+          import json
+          import re
+          import sys
+
+          pointer_path, snapshots_folder, expected_runner_id = sys.argv[1:4]
+          with open(pointer_path, encoding="utf-8") as handle:
+              pointer = json.load(handle)
+
+          snapshot_dir = str(pointer.get("snapshot_dir", ""))
+          match = re.fullmatch(re.escape(snapshots_folder) + r"/(run-[0-9]+-[0-9]+)", snapshot_dir)
+          if str(pointer.get("runner_id", "")) != expected_runner_id:
+              raise SystemExit("Google Drive pointer belongs to a different runner_id")
+          if not match:
+              raise SystemExit("Invalid snapshot_dir in Google Drive latest.json")
+
+          run_id = str(pointer.get("run_id", ""))
+          attempt = str(pointer.get("run_attempt", ""))
+          if (match.group(1) != f"run-{run_id}-{attempt}"
+                  or not run_id.isdigit() or not attempt.isdigit()):
+              raise SystemExit("Google Drive pointer metadata does not match snapshot_dir")
+
+          print(snapshot_dir)
+          PY
+          )"; then
+            echo "::warning::Google Drive latest.json is invalid. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          echo "Selected Google Drive snapshot: $SNAPSHOT_DIR"
+          mkdir -p "$RESTORE_DIR"
+          if ! rclone copy "$REMOTE_ROOT/$SNAPSHOT_DIR" "$RESTORE_DIR" --transfers 4 --checkers 8; then
+            rm -rf "$RESTORE_DIR"
+            echo "::warning::Could not download the selected Google Drive snapshot. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          REQUIRED_FILES=(
+            workspace.tar.gz
+            opencode-data.tar.gz
+            claude-data.tar.gz
+            herdr-config.tar.gz
+            cargo-home.tar.gz
+            snapshot-manifest.json
+            checksums.sha256
+          )
+          for filename in "${REQUIRED_FILES[@]}"; do
+            if [ ! -s "$RESTORE_DIR/$filename" ]; then
+              echo "::warning::Google Drive snapshot is missing $filename. Keeping the GitHub Artifact restore."
+              rm -rf "$RESTORE_DIR"
+              exit 0
+            fi
+          done
+
+          if ! (cd "$RESTORE_DIR" && sha256sum --check checksums.sha256); then
+            echo "::warning::Google Drive snapshot checksum validation failed. Keeping the GitHub Artifact restore."
+            rm -rf "$RESTORE_DIR"
+            exit 0
+          fi
+
+          for archive in "$RESTORE_DIR"/*.tar.gz; do
+            if ! tar -tzf "$archive" >/dev/null; then
+              echo "::warning::Google Drive snapshot contains a corrupt archive: $archive"
+              rm -rf "$RESTORE_DIR"
+              exit 0
+            fi
+          done
+
+          if ! python3 - "$POINTER_FILE" "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              pointer = json.load(handle)
+          with open(sys.argv[2], encoding="utf-8") as handle:
+              manifest = json.load(handle)
+
+          for key in ("run_id", "run_number", "run_attempt", "sha"):
+              if str(pointer.get(key, "")) != str(manifest.get(key, "")):
+                  raise SystemExit(f"Google Drive pointer/manifest mismatch for {key}")
+
+          print(
+              "Google Drive snapshot manifest verified:",
+              f"run #{manifest.get('run_number', 'unknown')},",
+              f"attempt {manifest.get('run_attempt', 'unknown')},",
+              f"commit {manifest.get('sha', 'unknown')},",
+              f"created {manifest.get('created_at', 'unknown')}",
+          )
+          PY
+          then
+            echo "::warning::Google Drive snapshot manifest validation failed. Keeping the GitHub Artifact restore."
+            rm -rf "$RESTORE_DIR"
+            exit 0
+          fi
+
+          # Only replace the artifact-restored state after every Drive archive
+          # has downloaded and passed checksum, tar, and manifest validation.
+          for target in \
+            "$RUNNER_TEMP/remote-workspace" \
+            "$RUNNER_TEMP/remote-opencode-data" \
+            "$RUNNER_TEMP/remote-claude-data" \
+            "$RUNNER_TEMP/remote-herdr-config" \
+            "$RUNNER_TEMP/remote-cargo-home"; do
+            mkdir -p "$target"
+            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          done
+
+          tar -xzf "$RESTORE_DIR/workspace.tar.gz" -C "$RUNNER_TEMP/remote-workspace"
+          tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
+          tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
+          tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
+          tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
+
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+          echo "Google Drive snapshot restored successfully for runner $RUNNER_ID: $SNAPSHOT_DIR"
+
+
       - name: Find Previous Workspace Snapshot
         id: previous
+        if: steps.drive_restore.outputs.restored != 'true'
         uses: actions/github-script@v7
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
+          RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
+          SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
+          SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
+          SOURCE_RUN_ID: ${{ steps.persistence.outputs.source_run_id }}
+          SOURCE_ARTIFACT_ID: ${{ steps.persistence.outputs.source_artifact_id }}
+          SOURCE_ARTIFACT_NAME: ${{ steps.persistence.outputs.source_artifact_name }}
+          SOURCE_WORKFLOW_PATH: ${{ steps.persistence.outputs.source_workflow_path }}
+          SOURCE_TOKEN_CONFIGURED: ${{ secrets.SOURCE_REPO_TOKEN != '' }}
         with:
+          github-token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           script: |
+            const mode = process.env.RESTORE_MODE;
+            const sourceRepository = process.env.SOURCE_REPOSITORY ||
+              context.repo.owner + "/" + context.repo.repo;
+
+            if (mode === "pinned") {
+              if (sourceRepository !== context.repo.owner + "/" + context.repo.repo &&
+                  process.env.SOURCE_TOKEN_CONFIGURED !== "true") {
+                throw new Error(
+                  "Pinned recovery is cross-repository. Add SOURCE_REPO_TOKEN with Actions: read access to " +
+                  sourceRepository + "."
+                );
+              }
+
+              const [owner, repo] = sourceRepository.split("/");
+              const runId = Number(process.env.SOURCE_RUN_ID);
+              const runNumber = Number(process.env.SOURCE_RUN_NUMBER);
+              const artifactId = Number(process.env.SOURCE_ARTIFACT_ID);
+
+              const runResponse = await github.rest.actions.getWorkflowRun({
+                owner, repo, run_id: runId
+              });
+              const selectedRun = runResponse.data;
+
+              if (Number(selectedRun.run_number) !== runNumber) {
+                throw new Error("Configured run ID " + runId + " is not workflow run #" + runNumber);
+              }
+              if (selectedRun.path !== process.env.SOURCE_WORKFLOW_PATH) {
+                throw new Error("Pinned source workflow path does not match configuration");
+              }
+              if (selectedRun.status !== "completed") {
+                throw new Error("Pinned recovery workflow run is not completed");
+              }
+
+              const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
+                owner, repo, run_id: runId, per_page: 100
+              });
+              const artifact = artifactsResponse.data.artifacts.find(item =>
+                String(item.id) === String(artifactId) &&
+                item.name === process.env.SOURCE_ARTIFACT_NAME &&
+                item.expired !== true
+              );
+              if (!artifact) {
+                throw new Error("Pinned recovery artifact is missing or expired");
+              }
+
+              core.setOutput("repository", sourceRepository);
+              core.setOutput("run_id", String(runId));
+              core.setOutput("artifact_id", String(artifact.id));
+              core.setOutput("artifact_name", artifact.name);
+              core.setOutput("artifact_created_at", artifact.created_at);
+              core.setOutput("run_number", String(selectedRun.run_number));
+              core.setOutput("run_attempt", String(selectedRun.run_attempt || 1));
+              core.setOutput("head_sha", selectedRun.head_sha || "");
+              core.setOutput("head_branch", selectedRun.head_branch || "");
+              core.notice(
+                "Pinned recovery source verified: " + sourceRepository +
+                " run #" + runNumber + ", artifact " + artifact.name +
+                " (ID " + artifact.id + ", " + artifact.size_in_bytes + " bytes)."
+              );
+              return;
+            }
+
+            if (mode !== "latest") {
+              throw new Error("Unsupported restore mode: " + mode);
+            }
+
             const runsResponse = await github.rest.actions.listWorkflowRuns({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -225,6 +460,7 @@ jobs:
               return;
             }
 
+            core.setOutput("repository", context.repo.owner + "/" + context.repo.repo);
             core.setOutput("run_id", String(latestRun.id));
             core.setOutput("artifact_id", String(artifact.id));
             core.setOutput("artifact_name", artifact.name);
@@ -242,28 +478,19 @@ jobs:
               ", commit " + (latestRun.head_sha || "unknown")
             );
 
-      - name: Prepare Persistent Directories
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/remote-workspace"
-          mkdir -p "$RUNNER_TEMP/remote-opencode-data"
-          mkdir -p "$RUNNER_TEMP/remote-claude-data"
-          mkdir -p "$RUNNER_TEMP/remote-herdr-config"
-          mkdir -p "$RUNNER_TEMP/remote-cargo-home"
-
       - name: Download Exact Previous Workspace Artifact
-        if: steps.previous.outputs.artifact_id != ''
+        if: steps.previous.outputs.artifact_id != '' && steps.drive_restore.outputs.restored != 'true'
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.previous.outputs.artifact_id }}
-          repository: ${{ github.repository }}
+          repository: ${{ steps.previous.outputs.repository }}
           run-id: ${{ steps.previous.outputs.run_id }}
-          github-token: ${{ github.token }}
+          github-token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           path: ${{ runner.temp }}/workspace-restore
 
       - name: Restore Previous Workspace
         id: restore
-        if: steps.previous.outputs.artifact_id != ''
+        if: steps.previous.outputs.artifact_id != '' && steps.drive_restore.outputs.restored != 'true'
         env:
           SOURCE_RUN_ID: ${{ steps.previous.outputs.run_id }}
           SOURCE_RUN_NUMBER: ${{ steps.previous.outputs.run_number }}
@@ -369,146 +596,6 @@ jobs:
               echo "No previous $state archive found; starting fresh."
             fi
           done
-
-      - name: Restore Google Drive Snapshot
-        id: drive_restore
-        if: steps.drive.outputs.enabled == 'true'
-        run: |
-          set -euo pipefail
-          REMOTE_ROOT="gdrive:pizzabi-rdp"
-          ROOT_FILES="$RUNNER_TEMP/google-drive-root-files.txt"
-          POINTER_FILE="$RUNNER_TEMP/google-drive-latest.json"
-          RESTORE_DIR="$RUNNER_TEMP/google-drive-restore"
-
-          # The Drive folder is created during configuration. A missing pointer
-          # means this is the first Drive-backed session; retain artifact restore.
-          if ! rclone lsf "$REMOTE_ROOT" --files-only > "$ROOT_FILES"; then
-            echo "::warning::Could not list the Google Drive backup folder. Keeping the GitHub Artifact restore, if available."
-            exit 0
-          fi
-
-          if ! grep -Fxq "latest.json" "$ROOT_FILES"; then
-            echo "No Google Drive snapshot exists yet. The existing artifact restore, if any, remains in place."
-            exit 0
-          fi
-
-          if ! rclone copyto "$REMOTE_ROOT/latest.json" "$POINTER_FILE"; then
-            echo "::warning::Could not download the Google Drive latest pointer. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          if ! SNAPSHOT_DIR="$(python3 - "$POINTER_FILE" <<'PY'
-          import json
-          import re
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as handle:
-              pointer = json.load(handle)
-
-          snapshot_dir = str(pointer.get("snapshot_dir", ""))
-          match = re.fullmatch(r"snapshots/(run-[0-9]+-[0-9]+)", snapshot_dir)
-          if not match:
-              raise SystemExit("Invalid snapshot_dir in Google Drive latest.json")
-
-          run_id = str(pointer.get("run_id", ""))
-          attempt = str(pointer.get("run_attempt", ""))
-          if (match.group(1) != f"run-{run_id}-{attempt}"
-                  or not run_id.isdigit() or not attempt.isdigit()):
-              raise SystemExit("Google Drive pointer metadata does not match snapshot_dir")
-
-          print(snapshot_dir)
-          PY
-          )"; then
-            echo "::warning::Google Drive latest.json is invalid. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          echo "Selected Google Drive snapshot: $SNAPSHOT_DIR"
-          mkdir -p "$RESTORE_DIR"
-          if ! rclone copy "$REMOTE_ROOT/$SNAPSHOT_DIR" "$RESTORE_DIR" --transfers 4 --checkers 8; then
-            rm -rf "$RESTORE_DIR"
-            echo "::warning::Could not download the selected Google Drive snapshot. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          REQUIRED_FILES=(
-            workspace.tar.gz
-            opencode-data.tar.gz
-            claude-data.tar.gz
-            herdr-config.tar.gz
-            cargo-home.tar.gz
-            snapshot-manifest.json
-            checksums.sha256
-          )
-          for filename in "${REQUIRED_FILES[@]}"; do
-            if [ ! -s "$RESTORE_DIR/$filename" ]; then
-              echo "::warning::Google Drive snapshot is missing $filename. Keeping the GitHub Artifact restore."
-              rm -rf "$RESTORE_DIR"
-              exit 0
-            fi
-          done
-
-          if ! (cd "$RESTORE_DIR" && sha256sum --check checksums.sha256); then
-            echo "::warning::Google Drive snapshot checksum validation failed. Keeping the GitHub Artifact restore."
-            rm -rf "$RESTORE_DIR"
-            exit 0
-          fi
-
-          for archive in "$RESTORE_DIR"/*.tar.gz; do
-            if ! tar -tzf "$archive" >/dev/null; then
-              echo "::warning::Google Drive snapshot contains a corrupt archive: $archive"
-              rm -rf "$RESTORE_DIR"
-              exit 0
-            fi
-          done
-
-          if ! python3 - "$POINTER_FILE" "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as handle:
-              pointer = json.load(handle)
-          with open(sys.argv[2], encoding="utf-8") as handle:
-              manifest = json.load(handle)
-
-          for key in ("run_id", "run_number", "run_attempt", "sha"):
-              if str(pointer.get(key, "")) != str(manifest.get(key, "")):
-                  raise SystemExit(f"Google Drive pointer/manifest mismatch for {key}")
-
-          print(
-              "Google Drive snapshot manifest verified:",
-              f"run #{manifest.get('run_number', 'unknown')},",
-              f"attempt {manifest.get('run_attempt', 'unknown')},",
-              f"commit {manifest.get('sha', 'unknown')},",
-              f"created {manifest.get('created_at', 'unknown')}",
-          )
-          PY
-          then
-            echo "::warning::Google Drive snapshot manifest validation failed. Keeping the GitHub Artifact restore."
-            rm -rf "$RESTORE_DIR"
-            exit 0
-          fi
-
-          # Only replace the artifact-restored state after every Drive archive
-          # has downloaded and passed checksum, tar, and manifest validation.
-          for target in \
-            "$RUNNER_TEMP/remote-workspace" \
-            "$RUNNER_TEMP/remote-opencode-data" \
-            "$RUNNER_TEMP/remote-claude-data" \
-            "$RUNNER_TEMP/remote-herdr-config" \
-            "$RUNNER_TEMP/remote-cargo-home"; do
-            mkdir -p "$target"
-            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          done
-
-          tar -xzf "$RESTORE_DIR/workspace.tar.gz" -C "$RUNNER_TEMP/remote-workspace"
-          tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
-          tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
-          tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
-          tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
-
-          echo "Google Drive snapshot restored successfully; it supersedes the GitHub Artifact copy."
-          echo "::notice::Restored persistent workspace and tool state from Google Drive: $SNAPSHOT_DIR"
 
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
