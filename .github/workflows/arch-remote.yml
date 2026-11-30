@@ -23,10 +23,90 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Load Runner Persistence Configuration
+        id: persistence
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import re
+          from pathlib import Path
+
+          config_path = Path(".github/runner-persistence.json")
+          if not config_path.is_file():
+              raise SystemExit("Missing .github/runner-persistence.json")
+          config = json.loads(config_path.read_text(encoding="utf-8"))
+          if config.get("schema_version") != 1:
+              raise SystemExit("Unsupported runner persistence config schema_version")
+
+          runner_id = str(config["runner"]["id"])
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
+              raise SystemExit("runner.id contains unsupported characters")
+
+          storage = config["storage"]
+          remote = str(storage.get("remote_name", "gdrive"))
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", remote):
+              raise SystemExit("storage.remote_name is invalid")
+
+          def safe_segment(value, key):
+              value = str(value)
+              if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", value) or value in (".", ".."):
+                  raise SystemExit(f"{key} must be a safe single path segment")
+              return value
+
+          root_folder = safe_segment(storage["root_folder"], "storage.root_folder")
+          runners_folder = safe_segment(storage["runners_folder"], "storage.runners_folder")
+          snapshots_folder = safe_segment(storage["snapshots_folder"], "storage.snapshots_folder")
+          latest_pointer = safe_segment(storage["latest_pointer"], "storage.latest_pointer")
+          retention = int(storage.get("retention_count", 2))
+          if retention < 1 or retention > 20:
+              raise SystemExit("storage.retention_count must be between 1 and 20")
+
+          restore = config["restore"]
+          mode = str(restore.get("mode", "latest"))
+          if mode not in ("pinned", "latest"):
+              raise SystemExit("restore.mode must be pinned or latest")
+          source_repository = str(restore.get("source_repository", ""))
+          if mode == "pinned" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source_repository):
+              raise SystemExit("Pinned restore requires source_repository in owner/repo form")
+
+          run_number = str(restore.get("github_run_number") or "")
+          run_id = str(restore.get("github_run_id") or "")
+          artifact_id = str(restore.get("github_artifact_id") or "")
+          artifact_name = str(restore.get("github_artifact_name") or "")
+          workflow_path = str(restore.get("workflow_path") or ".github/workflows/arch-remote.yml")
+          if mode == "pinned":
+              if not (run_number.isdigit() and run_id.isdigit() and artifact_id.isdigit() and artifact_name):
+                  raise SystemExit("Pinned restore requires run number, run ID, artifact ID, and artifact name")
+              if not workflow_path.startswith(".github/workflows/"):
+                  raise SystemExit("restore.workflow_path must be under .github/workflows")
+
+          drive_root = f"{remote}:{root_folder}/{runners_folder}/{runner_id}"
+          values = {
+              "runner_id": runner_id,
+              "drive_root": drive_root,
+              "snapshots_folder": snapshots_folder,
+              "latest_pointer": latest_pointer,
+              "retention_count": retention,
+              "restore_mode": mode,
+              "source_repository": source_repository,
+              "source_run_number": run_number,
+              "source_run_id": run_id,
+              "source_artifact_id": artifact_id,
+              "source_artifact_name": artifact_name,
+              "source_workflow_path": workflow_path
+          }
+          for key, value in values.items():
+              print(f"{key}={value}")
+          PY
+          echo "Runner persistence profile loaded."
+
       - name: Configure Google Drive Backup
         id: drive
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
+          SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
         run: |
           set -euo pipefail
           echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -55,13 +135,13 @@ jobs:
           fi
           chmod 600 "$RCLONE_CONFIG"
 
-          if ! timeout 45s rclone lsf gdrive: --max-depth 1 >/dev/null 2>&1; then
+          if ! timeout 45s rclone lsf "${DRIVE_ROOT%%:*}:" --max-depth 1 >/dev/null 2>&1; then
             rm -f "$RCLONE_CONFIG"
             echo "::warning::Google Drive authentication failed or the rclone remote is not named gdrive. Continuing with GitHub Artifact persistence."
             exit 0
           fi
 
-          if ! timeout 45s rclone mkdir gdrive:pizzabi-rdp/snapshots; then
+          if ! timeout 45s rclone mkdir "$DRIVE_ROOT/$SNAPSHOTS_FOLDER"; then
             echo "::warning::Could not prepare the Google Drive backup folder. Continuing with GitHub Artifact persistence."
             exit 0
           fi
