@@ -324,7 +324,6 @@ jobs:
           SOURCE_ARTIFACT_ID: ${{ steps.persistence.outputs.source_artifact_id }}
           SOURCE_ARTIFACT_NAME: ${{ steps.persistence.outputs.source_artifact_name }}
           SOURCE_WORKFLOW_PATH: ${{ steps.persistence.outputs.source_workflow_path }}
-          SOURCE_TOKEN_CONFIGURED: ${{ secrets.SOURCE_REPO_TOKEN != '' }}
         with:
           github-token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           script: |
@@ -333,14 +332,6 @@ jobs:
               context.repo.owner + "/" + context.repo.repo;
 
             if (mode === "pinned") {
-              if (sourceRepository !== context.repo.owner + "/" + context.repo.repo &&
-                  process.env.SOURCE_TOKEN_CONFIGURED !== "true") {
-                throw new Error(
-                  "Pinned recovery is cross-repository. Add SOURCE_REPO_TOKEN with Actions: read access to " +
-                  sourceRepository + "."
-                );
-              }
-
               const [owner, repo] = sourceRepository.split("/");
               const runId = Number(process.env.SOURCE_RUN_ID);
               const runNumber = Number(process.env.SOURCE_RUN_NUMBER);
@@ -440,14 +431,6 @@ jobs:
             if (!artifact && mode === "pinned_then_latest") {
               // First run for this runner ID: bootstrap from the exact pinned
               // artifact. Future sessions use this runner ID's own artifacts.
-              if (sourceRepository !== context.repo.owner + "/" + context.repo.repo &&
-                  process.env.SOURCE_TOKEN_CONFIGURED !== "true") {
-                throw new Error(
-                  "Bootstrap recovery is cross-repository. Add SOURCE_REPO_TOKEN with Actions: read access to " +
-                  sourceRepository + "."
-                );
-              }
-
               const [sourceOwner, sourceRepo] = sourceRepository.split("/");
               const sourceRunId = Number(process.env.SOURCE_RUN_ID);
               const sourceRunNumber = Number(process.env.SOURCE_RUN_NUMBER);
