@@ -1072,9 +1072,7 @@ jobs:
             --stats-one-line
           rclone check "$UPLOAD_DIR" "$REMOTE_SNAPSHOT" --one-way
 
-          # Update the latest pointer only after every archive is uploaded and
-          # verified. A failed/incomplete upload therefore cannot replace the
-          # previous known-good Drive snapshot.
+          # Update latest.json only after the uploaded files have been verified.
           python3 - "$RUNNER_TEMP/google-drive-latest.json" <<'PY'
           import json
           import os
@@ -1103,42 +1101,19 @@ jobs:
           rclone copyto "$RUNNER_TEMP/google-drive-latest.json" "$REMOTE_ROOT/latest.json"
           echo "Google Drive latest pointer updated to $SNAPSHOT_NAME."
 
-          # Keep the latest three complete snapshots to limit free Drive usage.
+          # Keep the latest three snapshots to limit free Drive usage.
           if SNAPSHOT_LIST="$(rclone lsf "$REMOTE_ROOT/snapshots" --dirs-only)"; then
-            mapfile -t SNAPSHOT_DIRS < <(
-              printf '%s\n' "$SNAPSHOT_LIST" |
-                sed 's:/$::' |
-                grep -E '^run-[0-9]+-[0-9]+        if: always() && steps.snapshot.outputs.created == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-remote-workspace-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/workspace.tar.gz
-            ${{ runner.temp }}/opencode-data.tar.gz
-            ${{ runner.temp }}/claude-data.tar.gz
-            ${{ runner.temp }}/herdr-config.tar.gz
-            ${{ runner.temp }}/cargo-home.tar.gz
-            ${{ runner.temp }}/snapshot-manifest.json
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 0
-
-      - name: Cleanup Ubuntu Container
-        if: always()
-        run: |
-          docker rm -f linux-remote 2>/dev/null || true
-          echo "Ubuntu container removed."
- |
-                sort -Vr || true
-            )
-
-            if (( ${#SNAPSHOT_DIRS[@]} > 3 )); then
-              for old_snapshot in "${SNAPSHOT_DIRS[@]:3}"; do
+            printf '%s\n' "$SNAPSHOT_LIST" |
+              sed 's:/$::' |
+              grep -E '^run-[0-9]+-[0-9]+$' |
+              sort -Vr |
+              tail -n +4 |
+              while IFS= read -r old_snapshot; do
+                [ -n "$old_snapshot" ] || continue
                 echo "Pruning old Google Drive snapshot: $old_snapshot"
                 rclone purge "$REMOTE_ROOT/snapshots/$old_snapshot" || \
                   echo "::warning::Could not prune old snapshot $old_snapshot."
               done
-            fi
           else
             echo "::warning::Could not list old Google Drive snapshots for retention cleanup."
           fi
