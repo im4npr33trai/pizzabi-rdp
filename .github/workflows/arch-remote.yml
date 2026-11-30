@@ -66,7 +66,7 @@ jobs:
 
           restore = config["restore"]
           mode = str(restore.get("mode", "latest"))
-          if mode not in ("pinned", "latest"):
+          if mode not in ("pinned", "pinned_then_latest", "latest"):
               raise SystemExit("restore.mode must be pinned or latest")
           source_repository = str(restore.get("source_repository", ""))
           if mode == "pinned" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source_repository):
@@ -390,7 +390,7 @@ jobs:
               return;
             }
 
-            if (mode !== "latest") {
+            if (mode !== "latest" && mode !== "pinned_then_latest") {
               throw new Error("Unsupported restore mode: " + mode);
             }
 
@@ -442,14 +442,78 @@ jobs:
                 Date.parse(b.created_at) - Date.parse(a.created_at)
               )[0];
 
+            if (!artifact && mode === "pinned_then_latest") {
+              // First run for this runner ID: bootstrap from the exact pinned
+              // artifact. Future sessions use this runner ID's own artifacts.
+              if (sourceRepository !== context.repo.owner + "/" + context.repo.repo &&
+                  process.env.SOURCE_TOKEN_CONFIGURED !== "true") {
+                throw new Error(
+                  "Bootstrap recovery is cross-repository. Add SOURCE_REPO_TOKEN with Actions: read access to " +
+                  sourceRepository + "."
+                );
+              }
+
+              const [sourceOwner, sourceRepo] = sourceRepository.split("/");
+              const sourceRunId = Number(process.env.SOURCE_RUN_ID);
+              const sourceRunNumber = Number(process.env.SOURCE_RUN_NUMBER);
+              const sourceArtifactId = Number(process.env.SOURCE_ARTIFACT_ID);
+
+              const sourceRunResponse = await github.rest.actions.getWorkflowRun({
+                owner: sourceOwner,
+                repo: sourceRepo,
+                run_id: sourceRunId
+              });
+              const sourceRun = sourceRunResponse.data;
+
+              if (Number(sourceRun.run_number) !== sourceRunNumber ||
+                  sourceRun.path !== process.env.SOURCE_WORKFLOW_PATH ||
+                  sourceRun.status !== "completed") {
+                throw new Error("Pinned bootstrap workflow run does not match the configured source.");
+              }
+
+              const sourceArtifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
+                owner: sourceOwner,
+                repo: sourceRepo,
+                run_id: sourceRunId,
+                per_page: 100
+              });
+              const sourceArtifact = sourceArtifactsResponse.data.artifacts.find(item =>
+                String(item.id) === String(sourceArtifactId) &&
+                item.name === process.env.SOURCE_ARTIFACT_NAME &&
+                item.expired !== true
+              );
+
+              if (!sourceArtifact) {
+                throw new Error(
+                  "Pinned bootstrap artifact " + sourceArtifactId + " is missing or expired."
+                );
+              }
+
+              core.setOutput("repository", sourceRepository);
+              core.setOutput("run_id", String(sourceRunId));
+              core.setOutput("artifact_id", String(sourceArtifact.id));
+              core.setOutput("artifact_name", sourceArtifact.name);
+              core.setOutput("artifact_created_at", sourceArtifact.created_at);
+              core.setOutput("run_number", String(sourceRun.run_number));
+              core.setOutput("run_attempt", String(sourceRun.run_attempt || 1));
+              core.setOutput("head_sha", sourceRun.head_sha || "");
+              core.setOutput("head_branch", sourceRun.head_branch || "");
+              core.notice(
+                "No snapshot exists yet for runner " + process.env.RUNNER_ID +
+                "; bootstrapping from " + sourceRepository + " run #" +
+                sourceRunNumber + ", artifact " + sourceArtifact.name +
+                " (ID " + sourceArtifact.id + ")."
+              );
+              return;
+            }
+
             if (!artifact) {
+              core.setOutput("repository", "");
               core.setOutput("run_id", "");
               core.setOutput("artifact_id", "");
               core.warning(
-                "The immediately previous completed runner session #" +
-                latestRun.run_number + " (run ID " + latestRun.id +
-                ", attempt " + attempt + ") has no unexpired workspace artifact. " +
-                "Older artifacts will NOT be restored."
+                "No unexpired workspace artifact exists for runner ID " +
+                process.env.RUNNER_ID + " in the previous completed run."
               );
               return;
             }
