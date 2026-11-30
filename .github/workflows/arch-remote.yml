@@ -306,18 +306,32 @@ jobs:
           tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
           tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
 
+          DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              pointer = json.load(handle)
+          run_id = str(pointer.get("run_id", ""))
+          if not run_id.isdigit():
+              raise SystemExit("Verified Drive pointer has an invalid run_id")
+          print(run_id)
+          PY
+          )"
+          echo "run_id=$DRIVE_RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "restored=true" >> "$GITHUB_OUTPUT"
           echo "Google Drive snapshot restored successfully for runner $RUNNER_ID: $SNAPSHOT_DIR"
 
 
       - name: Find Previous Workspace Snapshot
         id: previous
-        if: steps.drive_restore.outputs.restored != 'true'
         uses: actions/github-script@v7
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
+          DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
+          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
           SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
           SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
           SOURCE_RUN_ID: ${{ steps.persistence.outputs.source_run_id }}
@@ -329,6 +343,9 @@ jobs:
           github-token: ${{ github.token }}
           script: |
             const mode = process.env.RESTORE_MODE;
+            const runnerId = process.env.RUNNER_ID;
+            const driveRestored = process.env.DRIVE_RESTORED === "true";
+            const driveRunId = Number(process.env.DRIVE_RESTORED_RUN_ID || 0);
             const sourceRepository = process.env.SOURCE_REPOSITORY ||
               context.repo.owner + "/" + context.repo.repo;
             const sourceGithub = process.env.SOURCE_REPO_TOKEN
@@ -338,7 +355,36 @@ jobs:
               ? github
               : sourceGithub;
 
-            if (mode === "pinned") {
+            function clearArtifactSelection() {
+              for (const key of [
+                "repository", "run_id", "artifact_id", "artifact_name",
+                "artifact_created_at", "run_number", "run_attempt",
+                "head_sha", "head_branch"
+              ]) {
+                core.setOutput(key, "");
+              }
+            }
+
+            function selectArtifact(repository, run, artifact, attempt) {
+              core.setOutput("repository", repository);
+              core.setOutput("run_id", String(run.id));
+              core.setOutput("artifact_id", String(artifact.id));
+              core.setOutput("artifact_name", artifact.name);
+              core.setOutput("artifact_created_at", artifact.created_at);
+              core.setOutput("run_number", String(run.run_number));
+              core.setOutput("run_attempt", String(attempt));
+              core.setOutput("head_sha", run.head_sha || "");
+              core.setOutput("head_branch", run.head_branch || "");
+            }
+
+            // Drive remains preferred when it is the newest verified snapshot.
+            if (driveRestored && mode === "pinned") {
+              clearArtifactSelection();
+              core.notice("Google Drive snapshot is valid; keeping the restored Drive state.");
+              return;
+            }
+
+            if (mode === "pinned" && !driveRestored) {
               const [owner, repo] = sourceRepository.split("/");
               const runId = Number(process.env.SOURCE_RUN_ID);
               const runNumber = Number(process.env.SOURCE_RUN_NUMBER);
@@ -349,41 +395,29 @@ jobs:
               });
               const selectedRun = runResponse.data;
 
-              if (Number(selectedRun.run_number) !== runNumber) {
-                throw new Error("Configured run ID " + runId + " is not workflow run #" + runNumber);
-              }
-              if (selectedRun.path !== process.env.SOURCE_WORKFLOW_PATH) {
-                throw new Error("Pinned source workflow path does not match configuration");
-              }
-              if (selectedRun.status !== "completed") {
-                throw new Error("Pinned recovery workflow run is not completed");
+              if (Number(selectedRun.run_number) !== runNumber ||
+                  selectedRun.path !== process.env.SOURCE_WORKFLOW_PATH ||
+                  selectedRun.status !== "completed") {
+                throw new Error("Pinned recovery workflow run does not match the configured source.");
               }
 
               const artifactsResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
                 owner, repo, run_id: runId, per_page: 100
               });
-              const artifact = artifactsResponse.data.artifacts.find(item =>
+              const pinnedArtifact = artifactsResponse.data.artifacts.find(item =>
                 String(item.id) === String(artifactId) &&
                 item.name === process.env.SOURCE_ARTIFACT_NAME &&
                 item.expired !== true
               );
-              if (!artifact) {
-                throw new Error("Pinned recovery artifact is missing or expired");
+              if (!pinnedArtifact) {
+                throw new Error("Pinned recovery artifact is missing or expired.");
               }
 
-              core.setOutput("repository", sourceRepository);
-              core.setOutput("run_id", String(runId));
-              core.setOutput("artifact_id", String(artifact.id));
-              core.setOutput("artifact_name", artifact.name);
-              core.setOutput("artifact_created_at", artifact.created_at);
-              core.setOutput("run_number", String(selectedRun.run_number));
-              core.setOutput("run_attempt", String(selectedRun.run_attempt || 1));
-              core.setOutput("head_sha", selectedRun.head_sha || "");
-              core.setOutput("head_branch", selectedRun.head_branch || "");
+              selectArtifact(sourceRepository, selectedRun, pinnedArtifact, selectedRun.run_attempt || 1);
               core.notice(
                 "Pinned recovery source verified: " + sourceRepository +
-                " run #" + runNumber + ", artifact " + artifact.name +
-                " (ID " + artifact.id + ", " + artifact.size_in_bytes + " bytes)."
+                " run #" + runNumber + ", artifact " + pinnedArtifact.name +
+                " (ID " + pinnedArtifact.id + ")."
               );
               return;
             }
@@ -392,6 +426,9 @@ jobs:
               throw new Error("Unsupported restore mode: " + mode);
             }
 
+            // Search the target repository on every launch. If the latest
+            // artifact is newer than Drive's pointer, it represents a session
+            // whose Drive backup did not complete and must be restored instead.
             const runsResponse = await github.rest.actions.listWorkflowRuns({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -403,19 +440,17 @@ jobs:
               per_page: 100
             });
 
-            // Search backward for the newest completed run that actually has
-            // an artifact belonging to this runner ID. Ignore workflow-file
-            // update runs and other runs that never uploaded runner state.
             let latestRun = null;
-            let artifact = null;
+            let latestArtifact = null;
             let selectedAttempt = null;
 
             for (const candidate of runsResponse.data.workflow_runs) {
               if (String(candidate.id) === String(context.runId)) continue;
+              if (candidate.path !== ".github/workflows/arch-remote.yml") continue;
 
               const attempt = Number(candidate.run_attempt || 1);
               const expectedName =
-                "linux-remote-workspace-" + process.env.RUNNER_ID +
+                "linux-remote-workspace-" + runnerId +
                 "-" + candidate.id + "-" + attempt;
 
               const artifactsResponse = await github.rest.actions.listWorkflowRunArtifacts({
@@ -431,15 +466,45 @@ jobs:
 
               if (candidateArtifact) {
                 latestRun = candidate;
-                artifact = candidateArtifact;
+                latestArtifact = candidateArtifact;
                 selectedAttempt = attempt;
                 break;
               }
             }
 
-            if (!artifact && mode === "pinned_then_latest") {
-              // First run for this runner ID: bootstrap from the exact pinned
-              // artifact. Future sessions use this runner ID's own artifacts.
+            if (latestArtifact) {
+              const isNewerThanDrive =
+                !driveRestored || Number(latestRun.id) > driveRunId;
+
+              if (isNewerThanDrive) {
+                selectArtifact(
+                  context.repo.owner + "/" + context.repo.repo,
+                  latestRun,
+                  latestArtifact,
+                  selectedAttempt
+                );
+                core.notice(
+                  "Selected latest runner artifact " + latestArtifact.name +
+                  " (ID " + latestArtifact.id + ") from run #" +
+                  latestRun.run_number + ", attempt " + selectedAttempt +
+                  ". It is newer than the last verified Drive snapshot."
+                );
+                return;
+              }
+            }
+
+            if (driveRestored) {
+              clearArtifactSelection();
+              core.notice(
+                "The verified Google Drive snapshot is at least as new as the latest " +
+                "GitHub runner artifact. Keeping the Drive snapshot."
+              );
+              return;
+            }
+
+            if (!latestArtifact && mode === "pinned_then_latest") {
+              // Bootstrap from the configured source artifact only when this
+              // target repository has never produced a runner artifact.
               const [sourceOwner, sourceRepo] = sourceRepository.split("/");
               const sourceRunId = Number(process.env.SOURCE_RUN_ID);
               const sourceRunNumber = Number(process.env.SOURCE_RUN_NUMBER);
@@ -476,55 +541,28 @@ jobs:
                 );
               }
 
-              core.setOutput("repository", sourceRepository);
-              core.setOutput("run_id", String(sourceRunId));
-              core.setOutput("artifact_id", String(sourceArtifact.id));
-              core.setOutput("artifact_name", sourceArtifact.name);
-              core.setOutput("artifact_created_at", sourceArtifact.created_at);
-              core.setOutput("run_number", String(sourceRun.run_number));
-              core.setOutput("run_attempt", String(sourceRun.run_attempt || 1));
-              core.setOutput("head_sha", sourceRun.head_sha || "");
-              core.setOutput("head_branch", sourceRun.head_branch || "");
+              selectArtifact(
+                sourceRepository,
+                sourceRun,
+                sourceArtifact,
+                sourceRun.run_attempt || 1
+              );
               core.notice(
-                "No snapshot exists yet for runner " + process.env.RUNNER_ID +
-                "; bootstrapping from " + sourceRepository + " run #" +
-                sourceRunNumber + ", artifact " + sourceArtifact.name +
-                " (ID " + sourceArtifact.id + ")."
+                "No Drive snapshot or target runner artifact exists; using bootstrap " +
+                sourceRepository + " run #" + sourceRunNumber +
+                ", artifact " + sourceArtifact.name + " (ID " + sourceArtifact.id + ")."
               );
               return;
             }
 
-            if (!artifact) {
-              core.setOutput("repository", "");
-              core.setOutput("run_id", "");
-              core.setOutput("artifact_id", "");
-              core.warning(
-                "No unexpired workspace artifact exists for runner ID " +
-                process.env.RUNNER_ID + " in the previous completed run."
+            if (!latestArtifact) {
+              throw new Error(
+                "No valid Drive snapshot and no unexpired runner artifact were found for " +
+                runnerId + ". Refusing to start with an empty workspace."
               );
-              return;
             }
-
-            core.setOutput("repository", context.repo.owner + "/" + context.repo.repo);
-            core.setOutput("run_id", String(latestRun.id));
-            core.setOutput("artifact_id", String(artifact.id));
-            core.setOutput("artifact_name", artifact.name);
-            core.setOutput("artifact_created_at", artifact.created_at);
-            core.setOutput("run_number", String(latestRun.run_number));
-            core.setOutput("run_attempt", String(selectedAttempt));
-            core.setOutput("head_sha", latestRun.head_sha || "");
-            core.setOutput("head_branch", latestRun.head_branch || "");
-
-            core.notice(
-              "Selected exact previous-session artifact " + artifact.name +
-              " (artifact ID " + artifact.id + ") from run #" +
-              latestRun.run_number + ", attempt " + attempt +
-              ", created at " + artifact.created_at +
-              ", commit " + (latestRun.head_sha || "unknown")
-            );
-
       - name: Download Exact Previous Workspace Artifact
-        if: steps.previous.outputs.artifact_id != '' && steps.drive_restore.outputs.restored != 'true'
+        if: steps.previous.outputs.artifact_id != ''
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.previous.outputs.artifact_id }}
@@ -535,7 +573,7 @@ jobs:
 
       - name: Restore Previous Workspace
         id: restore
-        if: steps.previous.outputs.artifact_id != '' && steps.drive_restore.outputs.restored != 'true'
+        if: steps.previous.outputs.artifact_id != ''
         env:
           SOURCE_RUN_ID: ${{ steps.previous.outputs.run_id }}
           SOURCE_RUN_NUMBER: ${{ steps.previous.outputs.run_number }}
