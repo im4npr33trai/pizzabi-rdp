@@ -8,10 +8,10 @@
     "mode": "pinned_then_latest",
     "source_repository": "im4npr33trai/pizzabi-rdp",
     "workflow_path": ".github/workflows/arch-remote.yml",
-    "github_run_number": 26,
-    "github_run_id": 46224757313,
-    "github_artifact_id": 15306092174,
-    "github_artifact_name": "linux-remote-workspace-46224757313-1"
+    "github_run_number": 29,
+    "github_run_id": 46377890306,
+    "github_artifact_id": 15377649539,
+    "github_artifact_name": "linux-remote-workspace-pizzabi-remote-01-46377890306-1"
   },
   "storage": {
     "provider": "google_drive",
