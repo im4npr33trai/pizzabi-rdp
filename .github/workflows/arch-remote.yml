@@ -705,7 +705,7 @@ jobs:
 
           LEFTOVER_BUILDS="$(find /workspace -type d \( \
             -name target -o -name node_modules -o -name .next -o -name .turbo \
-            -name dist -o -name build -o -name .gradle \
+            -o -name dist -o -name build -o -name .gradle \
             -o -name __pycache__ -o -name .cache \
           \) -print -quit 2>/dev/null || true)"
           if [ -n "$LEFTOVER_BUILDS" ]; then
@@ -759,8 +759,14 @@ jobs:
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          COMPRESSOR=pigz
-          COMPRESSOR_ARGS=(-1 -p "$(nproc)")
+          if command -v pigz >/dev/null 2>&1; then
+            COMPRESSOR=pigz
+            COMPRESSOR_ARGS=(-1 -p "$(nproc)")
+          else
+            echo "::warning::pigz is unavailable on the GitHub host; using gzip -1 fallback."
+            COMPRESSOR=gzip
+            COMPRESSOR_ARGS=(-1)
+          fi
 
           snapshot_archive() {
             local name="$1"
