@@ -55,7 +55,7 @@ jobs:
           fi
           chmod 600 "$RCLONE_CONFIG"
 
-          if ! timeout 45s rclone about gdrive: >/dev/null 2>&1; then
+          if ! timeout 45s rclone lsf gdrive: --max-depth 1 >/dev/null 2>&1; then
             rm -f "$RCLONE_CONFIG"
             echo "::warning::Google Drive authentication failed or the rclone remote is not named gdrive. Continuing with GitHub Artifact persistence."
             exit 0
@@ -1101,13 +1101,13 @@ jobs:
           rclone copyto "$RUNNER_TEMP/google-drive-latest.json" "$REMOTE_ROOT/latest.json"
           echo "Google Drive latest pointer updated to $SNAPSHOT_NAME."
 
-          # Keep the latest three snapshots to limit free Drive usage.
+          # Keep the latest two snapshots to limit free Drive usage.
           if SNAPSHOT_LIST="$(rclone lsf "$REMOTE_ROOT/snapshots" --dirs-only)"; then
             printf '%s\n' "$SNAPSHOT_LIST" |
               sed 's:/$::' |
               grep -E '^run-[0-9]+-[0-9]+$' |
               sort -Vr |
-              tail -n +4 |
+              tail -n +3 |
               while IFS= read -r old_snapshot; do
                 [ -n "$old_snapshot" ] || continue
                 echo "Pruning old Google Drive snapshot: $old_snapshot"
