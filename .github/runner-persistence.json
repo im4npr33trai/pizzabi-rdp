@@ -11,8 +11,7 @@
     "github_run_number": 26,
     "github_run_id": 46224757313,
     "github_artifact_id": 15306092174,
-    "github_artifact_name": "linux-remote-workspace-46224757313-1",
-    "drive_first": true
+    "github_artifact_name": "linux-remote-workspace-46224757313-1"
   },
   "storage": {
     "provider": "google_drive",
@@ -22,12 +21,5 @@
     "snapshots_folder": "snapshots",
     "latest_pointer": "latest.json",
     "retention_count": 2
-  },
-  "paths": {
-    "workspace": "/workspace",
-    "opencode_data": "/home/remote/.local/share/opencode",
-    "claude_data": "/claude-data",
-    "herdr_config": "/herdr-config",
-    "cargo_home": "/cargo-home"
   }
 }
