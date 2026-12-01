@@ -303,6 +303,8 @@ jobs:
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-claude-data" \
             "$RUNNER_TEMP/remote-herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees" \
+            "$RUNNER_TEMP/remote-opencode-config" \
             "$RUNNER_TEMP/remote-cargo-home"; do
             mkdir -p "$target"
             find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
@@ -968,6 +970,58 @@ jobs:
             if command -v herdr >/dev/null 2>&1 && command -v claude >/dev/null 2>&1; then
               herdr integration install claude
             fi
+            if command -v herdr >/dev/null 2>&1 && command -v opencode >/dev/null 2>&1; then
+              herdr integration install opencode
+            fi
+
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path.home() / ".config" / "herdr" / "config.toml"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+          def ensure_key(section, key, value):
+              header = f"[{section}]"
+              start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+              if start is None:
+                  if lines and lines[-1].strip():
+                      lines.append("")
+                  lines.extend([header, f"{key} = {value}"])
+                  return
+              end = next(
+                  (i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])),
+                  len(lines)
+              )
+              pattern = re.compile(rf"^\\s*{re.escape(key)}\\s*=")
+              for i in range(start + 1, end):
+                  if pattern.match(lines[i]):
+                      lines[i] = f"{key} = {value}"
+                      return
+              lines.insert(end, f"{key} = {value}")
+
+          ensure_key("session", "resume_agents_on_restore", "true")
+          ensure_key("worktrees", "directory", '"/home/remote/.herdr/worktrees"')
+          path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+          PY
+
+            if ! grep -Fq "HERDR_AUTO_ATTACH_DONE" "$HOME/.bashrc"; then
+              cat >> "$HOME/.bashrc" <<'HERDR_AUTO_ATTACH'
+          case $- in
+            *i*)
+              if [ -n "${SSH_CONNECTION:-}" ] &&
+                 [ -z "${HERDR_AUTO_ATTACH_DONE:-}" ] &&
+                 [ -t 0 ] && [ -t 1 ]; then
+                export HERDR_AUTO_ATTACH_DONE=1
+                cd /workspace
+                exec herdr
+              fi
+              ;;
+          esac
+          HERDR_AUTO_ATTACH
+            fi
+            herdr integration status || true
           '
 
           # Ubuntu package names differ from their familiar command names.
@@ -1049,6 +1103,7 @@ jobs:
           '
 
       - name: Maintain Remote Linux Session
+        id: maintain
         run: |
           set -euo pipefail
           TS_IP="$(tailscale ip -4 | head -n 1)"
@@ -1078,33 +1133,37 @@ jobs:
           echo "zed ssh://remote@pizzabi-runner:2222/workspace"
           echo "========================================"
 
-          JOB_TIMEOUT_SECONDS=$((360 * 60))
-          FINALIZATION_RESERVE_SECONDS=$((75 * 60))
+          # Six-hour GitHub job cap; rotate the runner at 5h40 from job start
+          # to reserve the final 20 minutes for cleanup, snapshot and handoff.
+          SESSION_LIFETIME_SECONDS=$((340 * 60))
+          ROTATION_DEADLINE_EPOCH=$((JOB_STARTED_EPOCH + SESSION_LIFETIME_SECONDS))
           NOW_EPOCH="$(date +%s)"
-          JOB_ELAPSED_SECONDS=$((NOW_EPOCH - JOB_STARTED_EPOCH))
-          SESSION_BUDGET_SECONDS=$((JOB_TIMEOUT_SECONDS - JOB_ELAPSED_SECONDS - FINALIZATION_RESERVE_SECONDS))
+          SESSION_BUDGET_SECONDS=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
 
-          if (( SESSION_BUDGET_SECONDS <= 0 )); then
-            echo "::warning::Setup used the available session budget. Starting cleanup and snapshot immediately."
-          else
-            echo "Remote session budget: $((SESSION_BUDGET_SECONDS / 60)) minutes."
-            SESSION_END=$((SECONDS + SESSION_BUDGET_SECONDS))
-
-            while (( SECONDS < SESSION_END )); do
+          if (( SESSION_BUDGET_SECONDS > 0 )); then
+            echo "Runner rotation threshold: 5 hours 40 minutes from job start."
+            echo "Time remaining before rotation: $((SESSION_BUDGET_SECONDS / 60)) minutes."
+            while (( $(date +%s) < ROTATION_DEADLINE_EPOCH )); do
               if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null)" != "true" ]; then
                 echo "Remote container stopped unexpectedly."
                 docker logs linux-remote || true
                 exit 1
               fi
 
-              REMAINING=$((SESSION_END - SECONDS))
-              SLEEP_FOR=$(( REMAINING < 300 ? REMAINING : 300 ))
-              echo "[$(date -Is)] Headless Ubuntu session is running; $((REMAINING / 60)) minutes remain."
+              NOW_EPOCH="$(date +%s)"
+              REMAINING=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
+              SLEEP_FOR=$(( REMAINING < 60 ? REMAINING : 60 ))
+              echo "[$(date -Is)] Runner active; $((REMAINING / 60)) minutes until planned rotation."
               sleep "$SLEEP_FOR"
             done
+          else
+            echo "::warning::Setup reached the 5h40 rotation threshold. Starting finalization immediately."
           fi
 
-          echo "Session window ended. Starting graceful cleanup and snapshot."
+          # Only normal timer completion produces this output. Manual cancellation
+          # cancels this step, so the successor dispatch condition cannot pass.
+          echo "rotation_due=true" >> "$GITHUB_OUTPUT"
+          echo "The 5h40 runner lifetime completed. Starting cleanup and snapshot."
 
       - name: Cleanup Generated Workspace and Cargo Build Caches
         id: cleanup
@@ -1122,79 +1181,78 @@ jobs:
               -e HOST_UID="$HOST_UID" \
               -e HOST_GID="$HOST_GID" \
               linux-remote bash -s <<'CONTAINER_CLEANUP'
-          set -uo pipefail
-          WORKSPACE="/workspace"
+          set -Eeuo pipefail
 
-          if [ -d "$WORKSPACE" ]; then
-            echo "Removing generated build and dependency directories..."
-            find "$WORKSPACE" -type d \( \
-              -name node_modules -o \
-              -name target -o \
-              -name .next -o \
-              -name .turbo -o \
-              -name .cache -o \
-              -name .parcel-cache -o \
-              -name .vite -o \
-              -name .svelte-kit -o \
-              -name .angular -o \
-              -name .gradle -o \
-              -name .dart_tool -o \
-              -name coverage -o \
-              -name dist -o \
-              -name build -o \
-              -name out -o \
-              -name __pycache__ -o \
-              -name .pytest_cache -o \
-              -name .mypy_cache -o \
-              -name .ruff_cache -o \
-              -name .venv -o \
-              -name venv -o \
-              -name CMakeFiles -o \
-              -name cmake-build-debug -o \
-              -name cmake-build-release \
-            \) -prune -print -exec rm -rf -- {} + || true
+          cleanup_project_outputs() {
+            local root="$1"
+            [ -d "$root" ] || return 0
 
-            find "$WORKSPACE" -type f \( -name '*.pyc' -o -name '*.pyo' \) \
-              -print -delete || true
-          fi
+            echo "Removing regenerable Rust/Bun/Next.js outputs beneath $root"
+            find "$root" -mindepth 1 -type d -name .git -prune -o \
+              -type d \( \
+                -name target -o \
+                -name node_modules -o \
+                -name .next -o \
+                -name .turbo -o \
+                -name .vite -o \
+                -name dist -o \
+                -name build -o \
+                -name out -o \
+                -path '*/.vercel/output' \
+              \) -prune -print -exec rm -rf -- {} +
 
-          # Keep installed Cargo executables and metadata, but discard regenerable
-          # registry/Git download caches. Rustup toolchains are recreated at startup.
-          rm -rf /cargo-home/registry /cargo-home/git || true
+            find "$root" -type f -name '*.tsbuildinfo' -print -delete
+          }
 
-          LEFTOVER_BUILDS="$(find /workspace -type d \( \
-            -name target -o -name node_modules -o -name .next -o -name .turbo \
-            -o -name dist -o -name build -o -name .gradle \
-            -o -name __pycache__ -o -name .cache \
-          \) -print -quit 2>/dev/null || true)"
-          if [ -n "$LEFTOVER_BUILDS" ]; then
-            echo "::error::Generated build directory remains after cleanup: $LEFTOVER_BUILDS"
-            exit 1
-          fi
+          cleanup_project_outputs /workspace
+          cleanup_project_outputs /home/remote/.herdr/worktrees
+
+          # Preserve installed Cargo tools; drop regenerable registry/source caches.
+          rm -rf /cargo-home/registry /cargo-home/git
+
+          for root in /workspace /home/remote/.herdr/worktrees; do
+            [ -d "$root" ] || continue
+            LEFTOVER_BUILDS="$(find "$root" -mindepth 1 -type d -name .git -prune -o \
+              -type d \( \
+                -name target -o -name node_modules -o -name .next -o \
+                -name .turbo -o -name .vite -o -name dist -o -name build -o \
+                -name out -o -path '*/.vercel/output' \
+              \) -print -quit 2>/dev/null || true)"
+            if [ -n "$LEFTOVER_BUILDS" ]; then
+              echo "::error::Generated build output remains after cleanup: $LEFTOVER_BUILDS"
+              exit 1
+            fi
+          done
 
           echo "Workspace size after cleanup:"
-          du -sh /workspace || true
+          du -sh /workspace /home/remote/.herdr/worktrees 2>/dev/null || true
           echo "Largest workspace directories after cleanup:"
           du -x -h --max-depth=2 /workspace 2>/dev/null | sort -h | tail -25 || true
+          echo "Largest Herdr worktree directories after cleanup:"
+          du -x -h --max-depth=3 /home/remote/.herdr/worktrees 2>/dev/null | sort -h | tail -20 || true
 
-          # Transfer mounted data ownership to the host runner for archive reads.
+          # Keep project sources, Git metadata, Herdr sessions/worktrees and agent
+          # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
             /workspace /claude-data /herdr-config /cargo-home \
+            /home/remote/.herdr/worktrees \
             /home/remote/.local/share/opencode /home/remote/.config/opencode 2>/dev/null || true
           CONTAINER_CLEANUP
           else
             echo "Container is unavailable; attempting host-side cleanup."
-            WORKSPACE="$RUNNER_TEMP/remote-workspace"
-            sudo find "$WORKSPACE" -type d \( \
-              -name node_modules -o -name target -o -name .next -o -name .turbo \
-              -o -name .cache -o -name .parcel-cache -o -name .vite \
-              -o -name .svelte-kit -o -name .angular -o -name .gradle \
-              -o -name .dart_tool -o -name coverage -o -name dist -o -name build \
-              -o -name out -o -name __pycache__ -o -name .pytest_cache \
-              -o -name .mypy_cache -o -name .ruff_cache -o -name .venv \
-              -o -name venv -o -name CMakeFiles -o -name cmake-build-debug \
-              -o -name cmake-build-release \
-            \) -prune -print -exec rm -rf -- {} + || true
+            cleanup_project_outputs() {
+              local root="$1"
+              [ -d "$root" ] || return 0
+              sudo find "$root" -mindepth 1 -type d -name .git -prune -o \
+                -type d \( \
+                  -name target -o -name node_modules -o -name .next -o \
+                  -name .turbo -o -name .vite -o -name dist -o -name build -o \
+                  -name out -o -path '*/.vercel/output' \
+                \) -prune -print -exec rm -rf -- {} +
+              sudo find "$root" -type f -name '*.tsbuildinfo' -print -delete
+            }
+            cleanup_project_outputs "$RUNNER_TEMP/remote-workspace"
+            cleanup_project_outputs "$RUNNER_TEMP/remote-herdr-worktrees"
             sudo rm -rf "$RUNNER_TEMP/remote-cargo-home/registry" \
               "$RUNNER_TEMP/remote-cargo-home/git" || true
             sudo chown -R "$HOST_UID:$HOST_GID" \
@@ -1203,6 +1261,7 @@ jobs:
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
               "$RUNNER_TEMP/remote-herdr-config" \
+              "$RUNNER_TEMP/remote-herdr-worktrees" \
               "$RUNNER_TEMP/remote-cargo-home" || true
           fi
 
@@ -1251,32 +1310,22 @@ jobs:
             echo "::endgroup::"
           }
 
-          # Build outputs are excluded again at archive time as a safety net.
-          snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" \
-            --exclude=target --exclude='*/target' \
-            --exclude=node_modules --exclude='*/node_modules' \
-            --exclude=.next --exclude='*/.next' \
-            --exclude=.turbo --exclude='*/.turbo' \
-            --exclude=dist --exclude='*/dist' \
-            --exclude=build --exclude='*/build' \
-            --exclude=.gradle --exclude='*/.gradle' \
-            --exclude=.cache --exclude='*/.cache' \
-            --exclude=.parcel-cache --exclude='*/.parcel-cache' \
-            --exclude=.vite --exclude='*/.vite' \
-            --exclude=.svelte-kit --exclude='*/.svelte-kit' \
-            --exclude=.angular --exclude='*/.angular' \
-            --exclude=.dart_tool --exclude='*/.dart_tool' \
-            --exclude=coverage --exclude='*/coverage' \
-            --exclude=out --exclude='*/out' \
-            --exclude=__pycache__ --exclude='*/__pycache__' \
-            --exclude=.pytest_cache --exclude='*/.pytest_cache' \
-            --exclude=.mypy_cache --exclude='*/.mypy_cache' \
-            --exclude=.ruff_cache --exclude='*/.ruff_cache' \
-            --exclude=.venv --exclude='*/.venv' \
-            --exclude=venv --exclude='*/venv' \
-            --exclude=CMakeFiles --exclude='*/CMakeFiles' \
-            --exclude=cmake-build-debug --exclude='*/cmake-build-debug' \
-            --exclude=cmake-build-release --exclude='*/cmake-build-release'
+          # Cleanup is primary; tar exclusions guard against outputs recreated
+          # during finalization. Keep source, .git metadata, manifests and lockfiles.
+          BUILD_OUTPUT_EXCLUDES=(
+            --exclude=target --exclude='*/target'
+            --exclude=node_modules --exclude='*/node_modules'
+            --exclude=.next --exclude='*/.next'
+            --exclude=.turbo --exclude='*/.turbo'
+            --exclude=.vite --exclude='*/.vite'
+            --exclude=dist --exclude='*/dist'
+            --exclude=build --exclude='*/build'
+            --exclude=out --exclude='*/out'
+            --exclude='*/.vercel/output'
+            --exclude=*.tsbuildinfo
+          )
+          snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
+          snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
 
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
           snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
@@ -1314,6 +1363,7 @@ jobs:
               opencode-config.tar.gz \
               claude-data.tar.gz \
               herdr-config.tar.gz \
+              herdr-worktrees.tar.gz \
               cargo-home.tar.gz \
               snapshot-manifest.json \
               > checksums.sha256
@@ -1343,6 +1393,7 @@ jobs:
           cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/herdr-worktrees.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/snapshot-manifest.json" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/checksums.sha256" "$UPLOAD_DIR/"
@@ -1408,6 +1459,7 @@ jobs:
           echo "Google Drive backup completed successfully."
 
       - name: Upload Workspace Artifact
+        id: artifact_upload
         if: always() && steps.snapshot.outputs.created == 'true'
         uses: actions/upload-artifact@v4
         with:
@@ -1418,6 +1470,7 @@ jobs:
             ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
             ${{ runner.temp }}/herdr-config.tar.gz
+            ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
             ${{ runner.temp }}/checksums.sha256
@@ -1430,3 +1483,26 @@ jobs:
         run: |
           docker rm -f linux-remote 2>/dev/null || true
           echo "Ubuntu container removed."
+
+      - name: Start Next Remote Runner Session
+        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' }}
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const branch = context.ref.startsWith("refs/heads/")
+              ? context.ref.slice("refs/heads/".length)
+              : context.ref;
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "arch-remote.yml",
+              ref: branch,
+              inputs: {
+                continue_runner: "true"
+              }
+            });
+            core.notice(
+              "The 5h40 runner session completed, the GitHub snapshot was uploaded, " +
+              "and the next runner session was queued on " + branch + "."
+            );
