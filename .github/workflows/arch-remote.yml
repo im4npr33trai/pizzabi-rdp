@@ -1014,6 +1014,8 @@ jobs:
           path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
           PY
 
+            herdr integration status || true
+
             if ! grep -Fq "HERDR_AUTO_ATTACH_DONE" "$HOME/.bashrc"; then
               cat >> "$HOME/.bashrc" <<'HERDR_AUTO_ATTACH'
           case $- in
