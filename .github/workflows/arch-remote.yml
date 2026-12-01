@@ -666,6 +666,21 @@ jobs:
             echo "Legacy snapshot detected (created before snapshot manifests were added)."
           fi
 
+          # If this artifact supersedes a stale Drive restore, replace the
+          # restored directories instead of merging them. This prevents files
+          # deleted in the newer workspace from reappearing from Drive.
+          for target in \
+            "$RUNNER_TEMP/remote-workspace" \
+            "$RUNNER_TEMP/remote-opencode-data" \
+            "$RUNNER_TEMP/remote-opencode-config" \
+            "$RUNNER_TEMP/remote-claude-data" \
+            "$RUNNER_TEMP/remote-herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home"; do
+            mkdir -p "$target"
+            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          done
+
           if [ -f "$RESTORE_DIR/workspace.tar.gz" ]; then
             tar -xzf "$RESTORE_DIR/workspace.tar.gz" \
               -C "$RUNNER_TEMP/remote-workspace"
