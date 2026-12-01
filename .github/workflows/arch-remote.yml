@@ -2,10 +2,16 @@ name: Ubuntu Headless Development Runner + Tailscale + SSH
 
 on:
   workflow_dispatch:
+    inputs:
+      continue_runner:
+        description: "Automatically start the next runner after this session is safely saved"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 concurrency:
   group: ubuntu-remote-session
@@ -158,6 +164,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
+          mkdir -p "$RUNNER_TEMP/remote-herdr-worktrees"
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
 
       - name: Restore Google Drive Snapshot
@@ -304,6 +311,12 @@ jobs:
           tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
           tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
           tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
+          if [ -s "$RESTORE_DIR/herdr-worktrees.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/herdr-worktrees.tar.gz" -C "$RUNNER_TEMP/remote-herdr-worktrees"
+            echo "Restored Herdr-managed Git worktrees from Google Drive."
+          else
+            echo "::notice::This Drive snapshot predates separate Herdr worktree persistence."
+          fi
           tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
 
           DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
@@ -663,11 +676,12 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data herdr-config cargo-home; do
+          for state in claude-data herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
+              herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
               cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
             esac
 
@@ -707,6 +721,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
+            --volume "$RUNNER_TEMP/remote-herdr-worktrees:/home/remote/.herdr/worktrees"
             --volume "$RUNNER_TEMP/remote-cargo-home:/cargo-home"
           )
 
@@ -776,9 +791,11 @@ jobs:
           mkdir -p /run/sshd /workspace /home/remote/.ssh \
             /home/remote/Downloads /home/remote/Projects /home/remote/.local/bin \
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
+            /home/remote/.herdr/worktrees \
             /claude-data /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /herdr-config /cargo-home
+          chown -R remote:remote /home/remote/.herdr/worktrees
 
           # Persist Claude settings, Herdr configuration and Cargo-installed tools.
           # Recreate Rust toolchains per session instead of storing ~/.rustup.
