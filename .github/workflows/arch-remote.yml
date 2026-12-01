@@ -1331,7 +1331,7 @@ jobs:
             --exclude=build --exclude='*/build'
             --exclude=out --exclude='*/out'
             --exclude='*/.vercel/output'
-            --exclude=*.tsbuildinfo
+            --exclude='*.tsbuildinfo'
           )
           snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
