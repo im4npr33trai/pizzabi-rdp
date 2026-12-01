@@ -899,7 +899,7 @@ jobs:
           chown -R remote:remote /home/remote/Android
 
           log "Preparing Rust stable toolchain (toolchains are session-local)..."
-          su - remote -s /bin/bash -c '
+          su - remote -s /bin/bash <<'REMOTE_SETUP'
             set -euo pipefail
             source /etc/profile.d/remote-android.sh
             export CARGO_HOME="$HOME/.cargo"
@@ -1029,8 +1029,7 @@ jobs:
           esac
           HERDR_AUTO_ATTACH
             fi
-            herdr integration status || true
-          '
+          REMOTE_SETUP
 
           # Ubuntu package names differ from their familiar command names.
           if command -v fdfind >/dev/null 2>&1 && [ ! -e /home/remote/.local/bin/fd ]; then
