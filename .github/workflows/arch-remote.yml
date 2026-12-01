@@ -899,7 +899,7 @@ jobs:
           chown -R remote:remote /home/remote/Android
 
           log "Preparing Rust stable toolchain (toolchains are session-local)..."
-          su - remote -s /bin/bash <<'REMOTE_SETUP'
+          su - remote -s /bin/bash -c '
             set -euo pipefail
             source /etc/profile.d/remote-android.sh
             export CARGO_HOME="$HOME/.cargo"
@@ -943,7 +943,7 @@ jobs:
           '
 
           log "Installing Claude Code, OpenCode 2 and Herdr for the remote user..."
-          su - remote -s /bin/bash -c '
+          su - remote -s /bin/bash <<'REMOTE_SETUP'
             set -e
             export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
             mkdir -p "$HOME/.claude"
