@@ -1031,21 +1031,7 @@ jobs:
 
             herdr integration status || true
 
-            if ! grep -Fq "HERDR_AUTO_ATTACH_DONE" "$HOME/.bashrc"; then
-              cat >> "$HOME/.bashrc" <<'HERDR_AUTO_ATTACH'
-          case $- in
-            *i*)
-              if [ -n "${SSH_CONNECTION:-}" ] &&
-                 [ -z "${HERDR_AUTO_ATTACH_DONE:-}" ] &&
-                 [ -t 0 ] && [ -t 1 ]; then
-                export HERDR_AUTO_ATTACH_DONE=1
-                cd /workspace
-                exec herdr
-              fi
-              ;;
-          esac
-          HERDR_AUTO_ATTACH
-            fi
+            echo "Herdr integrations installed; start it once from the SSH shell."
           REMOTE_SETUP
 
           # Ubuntu package names differ from their familiar command names.
@@ -1140,6 +1126,8 @@ jobs:
           echo "SSH Port:     2222"
           echo "Username:     remote"
           echo "Workspace:    /workspace"
+          echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
+          echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
           echo "Claude config: /home/remote/.claude (credentials excluded from artifact)"
           echo "Herdr config:  /home/remote/.config/herdr (persisted)"
