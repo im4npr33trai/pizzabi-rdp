@@ -162,6 +162,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/remote-workspace"
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
+          mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
           mkdir -p "$RUNNER_TEMP/remote-herdr-worktrees"
@@ -309,6 +310,9 @@ jobs:
 
           tar -xzf "$RESTORE_DIR/workspace.tar.gz" -C "$RUNNER_TEMP/remote-workspace"
           tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
+          if [ -s "$RESTORE_DIR/opencode-config.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/opencode-config.tar.gz" -C "$RUNNER_TEMP/remote-opencode-config"
+          fi
           tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
           tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
           if [ -s "$RESTORE_DIR/herdr-worktrees.tar.gz" ]; then
@@ -676,10 +680,11 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
+              opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
               cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
@@ -719,6 +724,7 @@ jobs:
             --restart=no
             --volume "$RUNNER_TEMP/remote-workspace:/workspace"
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
+            --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
             --volume "$RUNNER_TEMP/remote-herdr-worktrees:/home/remote/.herdr/worktrees"
@@ -791,11 +797,12 @@ jobs:
           mkdir -p /run/sshd /workspace /home/remote/.ssh \
             /home/remote/Downloads /home/remote/Projects /home/remote/.local/bin \
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
+            /home/remote/.config/opencode \
             /home/remote/.herdr/worktrees \
             /claude-data /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /herdr-config /cargo-home
-          chown -R remote:remote /home/remote/.herdr/worktrees
+          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode
 
           # Persist Claude settings, Herdr configuration and Cargo-installed tools.
           # Recreate Rust toolchains per session instead of storing ~/.rustup.
@@ -1173,7 +1180,7 @@ jobs:
           # Transfer mounted data ownership to the host runner for archive reads.
           chown -R "$HOST_UID:$HOST_GID" \
             /workspace /claude-data /herdr-config /cargo-home \
-            /home/remote/.local/share/opencode 2>/dev/null || true
+            /home/remote/.local/share/opencode /home/remote/.config/opencode 2>/dev/null || true
           CONTAINER_CLEANUP
           else
             echo "Container is unavailable; attempting host-side cleanup."
@@ -1193,6 +1200,7 @@ jobs:
             sudo chown -R "$HOST_UID:$HOST_GID" \
               "$RUNNER_TEMP/remote-workspace" \
               "$RUNNER_TEMP/remote-opencode-data" \
+              "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
               "$RUNNER_TEMP/remote-herdr-config" \
               "$RUNNER_TEMP/remote-cargo-home" || true
@@ -1271,6 +1279,7 @@ jobs:
             --exclude=cmake-build-release --exclude='*/cmake-build-release'
 
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
+          snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
 
           snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data" \
             --exclude='./.credentials.json' \
@@ -1302,6 +1311,7 @@ jobs:
             sha256sum \
               workspace.tar.gz \
               opencode-data.tar.gz \
+              opencode-config.tar.gz \
               claude-data.tar.gz \
               herdr-config.tar.gz \
               cargo-home.tar.gz \
@@ -1330,6 +1340,7 @@ jobs:
 
           cp "$RUNNER_TEMP/workspace.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-data.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
@@ -1404,6 +1415,7 @@ jobs:
           path: |
             ${{ runner.temp }}/workspace.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
+            ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
