@@ -827,6 +827,38 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends gh
 
+          log "Installing Node.js 26 LTS and npm from the signed NodeSource repository..."
+          install -d -m 0755 /usr/share/keyrings
+          curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key |
+            gpg --dearmor -o /usr/share/keyrings/nodesource.gpg
+          chmod 0644 /usr/share/keyrings/nodesource.gpg
+          NODE_ARCH="$(dpkg --print-architecture)"
+          case "$NODE_ARCH" in
+            amd64|arm64) ;;
+            *)
+              echo "Unsupported architecture for the NodeSource Node.js 26 repository: $NODE_ARCH"
+              exit 1
+              ;;
+          esac
+          cat > /etc/apt/sources.list.d/nodesource.sources <<NODE_SOURCE
+          Types: deb
+          URIs: https://deb.nodesource.com/node_26.x
+          Suites: nodistro
+          Components: main
+          Architectures: $NODE_ARCH
+          Signed-By: /usr/share/keyrings/nodesource.gpg
+          NODE_SOURCE
+          apt-get update
+          apt-get install -y --no-install-recommends nodejs
+          node --version
+          npm --version
+
+          log "Installing oh-my-codex globally..."
+          npm install -g oh-my-codex
+          command -v omx
+          omx --help >/dev/null
+          log "Node.js, npm and oh-my-codex are installed and available on PATH."
+
 
           log "Creating remote user and SSH configuration..."
           id remote >/dev/null 2>&1 || useradd --create-home --shell /bin/bash remote
