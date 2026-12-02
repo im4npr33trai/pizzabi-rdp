@@ -161,6 +161,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/remote-workspace"
+          mkdir -p "$RUNNER_TEMP/remote-projects"
+          mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
@@ -302,6 +304,8 @@ jobs:
           # has downloaded and passed checksum, tar, and manifest validation.
           for target in \
             "$RUNNER_TEMP/remote-workspace" \
+            "$RUNNER_TEMP/remote-projects" \
+            "$RUNNER_TEMP/remote-omx-home-data" \
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-claude-data" \
             "$RUNNER_TEMP/remote-claude-json" \
@@ -315,6 +319,16 @@ jobs:
           done
 
           tar -xzf "$RESTORE_DIR/workspace.tar.gz" -C "$RUNNER_TEMP/remote-workspace"
+          if [ -s "$RESTORE_DIR/projects.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/projects.tar.gz" -C "$RUNNER_TEMP/remote-projects"
+            echo "Restored /home/remote/Projects and its project-local .omx state from Google Drive."
+          else
+            echo "::notice::No dedicated Projects archive in this snapshot; /home/remote/Projects will start empty."
+          fi
+          if [ -s "$RESTORE_DIR/omx-home-data.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/omx-home-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-home-data"
+            echo "Restored home-level OMX_ROOT data (~/.omx) from Google Drive."
+          fi
           tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
           if [ -s "$RESTORE_DIR/opencode-config.tar.gz" ]; then
             tar -xzf "$RESTORE_DIR/opencode-config.tar.gz" -C "$RUNNER_TEMP/remote-opencode-config"
@@ -687,6 +701,8 @@ jobs:
           # deleted in the newer workspace from reappearing from Drive.
           for target in \
             "$RUNNER_TEMP/remote-workspace" \
+            "$RUNNER_TEMP/remote-projects" \
+            "$RUNNER_TEMP/remote-omx-home-data" \
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-opencode-config" \
             "$RUNNER_TEMP/remote-claude-data" \
@@ -698,6 +714,20 @@ jobs:
             mkdir -p "$target"
             find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           done
+
+          if [ -f "$RESTORE_DIR/projects.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/projects.tar.gz" -C "$RUNNER_TEMP/remote-projects"
+            echo "Previous /home/remote/Projects restored."
+          else
+            echo "No previous Projects archive found; starting that directory empty."
+          fi
+
+          if [ -f "$RESTORE_DIR/omx-home-data.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/omx-home-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-home-data"
+            echo "Previous home-level OMX state restored."
+          else
+            echo "No home-level OMX archive found; project-local .omx state will still restore with project archives."
+          fi
 
           if [ -f "$RESTORE_DIR/workspace.tar.gz" ]; then
             tar -xzf "$RESTORE_DIR/workspace.tar.gz" \
@@ -715,9 +745,11 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in projects omx-home-data claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
+              projects) target="$RUNNER_TEMP/remote-projects" ;;
+              omx-home-data) target="$RUNNER_TEMP/remote-omx-home-data" ;;
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
               codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
@@ -761,6 +793,8 @@ jobs:
             --network host
             --restart=no
             --volume "$RUNNER_TEMP/remote-workspace:/workspace"
+            --volume "$RUNNER_TEMP/remote-projects:/home/remote/Projects"
+            --volume "$RUNNER_TEMP/remote-omx-home-data:/home/remote/.omx"
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
@@ -872,6 +906,7 @@ jobs:
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
             /home/remote/.config/opencode \
             /home/remote/.herdr/worktrees /home/remote/.codex \
+            /home/remote/Projects /home/remote/.omx \
             /claude-data /claude-json /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /claude-json /herdr-config /cargo-home
@@ -879,7 +914,8 @@ jobs:
           if [ -f /claude-json/.claude.json ]; then
             chmod 600 /claude-json/.claude.json
           fi
-          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode /home/remote/.codex
+          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode /home/remote/.codex /home/remote/Projects /home/remote/.omx
+          chmod 700 /home/remote/.omx
           chmod 700 /home/remote/.codex
           if [ -f /home/remote/.codex/auth.json ]; then
             chmod 600 /home/remote/.codex/auth.json
@@ -1296,12 +1332,13 @@ jobs:
           }
 
           cleanup_project_outputs /workspace
+          cleanup_project_outputs /home/remote/Projects
           cleanup_project_outputs /home/remote/.herdr/worktrees
 
           # Preserve installed Cargo tools; drop regenerable registry/source caches.
           rm -rf /cargo-home/registry /cargo-home/git
 
-          for root in /workspace /home/remote/.herdr/worktrees; do
+          for root in /workspace /home/remote/Projects /home/remote/.herdr/worktrees; do
             [ -d "$root" ] || continue
             LEFTOVER_BUILDS="$(find "$root" -mindepth 1 -type d -name .git -prune -o \
               -type d \( \
@@ -1315,8 +1352,8 @@ jobs:
             fi
           done
 
-          echo "Workspace size after cleanup:"
-          du -sh /workspace /home/remote/.herdr/worktrees 2>/dev/null || true
+          echo "Workspace and project sizes after cleanup:"
+          du -sh /workspace /home/remote/Projects /home/remote/.omx /home/remote/.herdr/worktrees 2>/dev/null || true
           echo "Largest workspace directories after cleanup:"
           du -x -h --max-depth=2 /workspace 2>/dev/null | sort -h | tail -25 || true
           echo "Largest Herdr worktree directories after cleanup:"
@@ -1325,8 +1362,10 @@ jobs:
           # Keep project sources, Git metadata, Herdr sessions/worktrees and agent
           # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
-            /workspace /claude-data /claude-json /herdr-config /cargo-home \
+            /workspace /home/remote/Projects /home/remote/.omx \
+            /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
+            /home/remote/Projects /home/remote/.omx \
             /home/remote/.local/share/opencode /home/remote/.config/opencode \
             /home/remote/.codex 2>/dev/null || true
           CONTAINER_CLEANUP
@@ -1344,11 +1383,14 @@ jobs:
               sudo find "$root" -type f -name '*.tsbuildinfo' -print -delete
             }
             cleanup_project_outputs "$RUNNER_TEMP/remote-workspace"
+            cleanup_project_outputs "$RUNNER_TEMP/remote-projects"
             cleanup_project_outputs "$RUNNER_TEMP/remote-herdr-worktrees"
             sudo rm -rf "$RUNNER_TEMP/remote-cargo-home/registry" \
               "$RUNNER_TEMP/remote-cargo-home/git" || true
             sudo chown -R "$HOST_UID:$HOST_GID" \
               "$RUNNER_TEMP/remote-workspace" \
+              "$RUNNER_TEMP/remote-projects" \
+              "$RUNNER_TEMP/remote-omx-home-data" \
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
@@ -1419,6 +1461,8 @@ jobs:
             --exclude='*.tsbuildinfo'
           )
           snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
+          snapshot_archive projects "$RUNNER_TEMP/remote-projects" "${BUILD_OUTPUT_EXCLUDES[@]}"
+          snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
 
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
@@ -1472,6 +1516,8 @@ jobs:
             cd "$RUNNER_TEMP"
             sha256sum \
               workspace.tar.gz \
+              projects.tar.gz \
+              omx-home-data.tar.gz \
               opencode-data.tar.gz \
               opencode-config.tar.gz \
               claude-data.tar.gz \
@@ -1484,6 +1530,45 @@ jobs:
               > checksums.sha256
           )
 
+          echo "::group::Agent session persistence audit"
+          CODEX_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/sessions" -type f \
+            \( -name "rollout-*.jsonl" -o -name "rollout-*.jsonl.zst" \) 2>/dev/null | wc -l | tr -d " ")"
+          CODEX_ARCHIVED_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/archived_sessions" -type f \
+            \( -name "*.jsonl" -o -name "*.jsonl.zst" \) 2>/dev/null | wc -l | tr -d " ")"
+          OMX_PROJECT_ROOTS=("$RUNNER_TEMP/remote-workspace" "$RUNNER_TEMP/remote-projects" "$RUNNER_TEMP/remote-herdr-worktrees")
+          OMX_ROOT_COUNT=0
+          OMX_STATE_FILE_COUNT=0
+          for root in "${OMX_PROJECT_ROOTS[@]}"; do
+            [ -d "$root" ] || continue
+            while IFS= read -r -d "" omx_dir; do
+              OMX_ROOT_COUNT=$((OMX_ROOT_COUNT + 1))
+              files="$(find "$omx_dir" -type f 2>/dev/null | wc -l | tr -d " ")"
+              OMX_STATE_FILE_COUNT=$((OMX_STATE_FILE_COUNT + files))
+              echo "OMX project state: ${omx_dir#"$RUNNER_TEMP/"} ($files files)"
+            done < <(find "$root" -type d -name .omx -prune -print0)
+          done
+          echo "Codex active rollout files: $CODEX_SESSION_COUNT"
+          echo "Codex archived session files: $CODEX_ARCHIVED_SESSION_COUNT"
+          echo "OMX project state roots: $OMX_ROOT_COUNT"
+          echo "OMX project state files: $OMX_STATE_FILE_COUNT"
+          echo "Archive contents containing OMX state:"
+          OMX_ARCHIVE_ENTRIES=0
+          for archive in workspace projects herdr-worktrees; do
+            count="$(tar -tzf "$RUNNER_TEMP/$archive.tar.gz" | grep -Ec "(^|/)\\.omx/" || true)"
+            OMX_ARCHIVE_ENTRIES=$((OMX_ARCHIVE_ENTRIES + count))
+            echo "$archive.tar.gz: $count OMX entries"
+          done
+          codex_rollout_entries="$(tar -tzf "$RUNNER_TEMP/codex-data.tar.gz" | grep -Ec "(^|/)sessions/.+rollout-.*\\.jsonl(\\.zst)?$" || true)"
+          echo "codex-data.tar.gz: $codex_rollout_entries Codex rollout entries"
+          if (( CODEX_SESSION_COUNT > 0 && codex_rollout_entries == 0 )); then
+            echo "::error::Codex session files exist but are missing from codex-data.tar.gz."
+            exit 1
+          fi
+          if (( OMX_ROOT_COUNT > 0 && OMX_ARCHIVE_ENTRIES == 0 )); then
+            echo "::error::OMX project state exists but no .omx entries were found in the project archives."
+            exit 1
+          fi
+          echo "::endgroup::"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
       - name: Backup Workspace Snapshot to Google Drive
@@ -1504,6 +1589,8 @@ jobs:
           mkdir -p "$UPLOAD_DIR"
 
           cp "$RUNNER_TEMP/workspace.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/projects.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/omx-home-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
@@ -1583,6 +1670,8 @@ jobs:
           name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/workspace.tar.gz
+            ${{ runner.temp }}/projects.tar.gz
+            ${{ runner.temp }}/omx-home-data.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
             ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
