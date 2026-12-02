@@ -719,7 +719,7 @@ jobs:
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
-          hostname: pizzabi-runner-${{ github.run_id }}
+          hostname: pizzabi-runner-${{ github.run_id }}-${{ github.run_attempt }}
           tags: "tag:github-actions"
           version: latest
 
