@@ -1016,7 +1016,7 @@ jobs:
 
             if ! command -v codex >/dev/null 2>&1; then
               echo "Installing OpenAI Codex CLI using the official standalone Linux installer..."
-              curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh
+              curl -fsSL https://chatgpt.com/codex/install.sh | sh
             else
               echo "Codex CLI already installed; skipping installer."
             fi
@@ -1411,7 +1411,10 @@ jobs:
           if [ -f "$RUNNER_TEMP/remote-codex-data/auth.json" ]; then
             chmod 600 "$RUNNER_TEMP/remote-codex-data/auth.json"
           fi
-          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
+          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data" \
+            --exclude='./auth.json' \
+            --exclude='auth.json' \
+            --exclude='*/auth.json'
 
           snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
 
