@@ -164,6 +164,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
+          mkdir -p "$RUNNER_TEMP/remote-claude-json"
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
           mkdir -p "$RUNNER_TEMP/remote-herdr-worktrees"
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
@@ -302,6 +303,7 @@ jobs:
             "$RUNNER_TEMP/remote-workspace" \
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-claude-data" \
+            "$RUNNER_TEMP/remote-claude-json" \
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
             "$RUNNER_TEMP/remote-opencode-config" \
@@ -316,6 +318,12 @@ jobs:
             tar -xzf "$RESTORE_DIR/opencode-config.tar.gz" -C "$RUNNER_TEMP/remote-opencode-config"
           fi
           tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
+          if [ -s "$RESTORE_DIR/claude-json.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/claude-json.tar.gz" -C "$RUNNER_TEMP/remote-claude-json"
+            echo "Restored Claude global config (~/.claude.json) from Google Drive."
+          else
+            echo "No separate Claude global config archive in this Drive snapshot; starting with the available state."
+          fi
           tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
           if [ -s "$RESTORE_DIR/herdr-worktrees.tar.gz" ]; then
             tar -xzf "$RESTORE_DIR/herdr-worktrees.tar.gz" -C "$RUNNER_TEMP/remote-herdr-worktrees"
@@ -674,6 +682,7 @@ jobs:
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-opencode-config" \
             "$RUNNER_TEMP/remote-claude-data" \
+            "$RUNNER_TEMP/remote-claude-json" \
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
             "$RUNNER_TEMP/remote-cargo-home"; do
@@ -697,10 +706,11 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data claude-json opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
+              claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
               opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
@@ -744,6 +754,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
+            --volume "$RUNNER_TEMP/remote-claude-json:/claude-json"
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
             --volume "$RUNNER_TEMP/remote-herdr-worktrees:/home/remote/.herdr/worktrees"
             --volume "$RUNNER_TEMP/remote-cargo-home:/cargo-home"
@@ -817,14 +828,19 @@ jobs:
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
             /home/remote/.config/opencode \
             /home/remote/.herdr/worktrees \
-            /claude-data /herdr-config /cargo-home
+            /claude-data /claude-json /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
-            /claude-data /herdr-config /cargo-home
+            /claude-data /claude-json /herdr-config /cargo-home
+          chmod 700 /claude-json
+          if [ -f /claude-json/.claude.json ]; then
+            chmod 600 /claude-json/.claude.json
+          fi
           chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode
 
           # Persist Claude settings, Herdr configuration and Cargo-installed tools.
           # Recreate Rust toolchains per session instead of storing ~/.rustup.
           ln -sfn /claude-data /home/remote/.claude
+          ln -sfn /claude-json/.claude.json /home/remote/.claude.json
           ln -sfn /herdr-config /home/remote/.config/herdr
           ln -sfn /cargo-home /home/remote/.cargo
 
@@ -1131,6 +1147,7 @@ jobs:
           echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
           echo "Claude config: /home/remote/.claude (credentials excluded from artifact)"
+          echo "Claude global config: /home/remote/.claude.json (separate private snapshot)"
           echo "Herdr config:  /home/remote/.config/herdr (persisted)"
           echo "Cargo tools:   /home/remote/.cargo/bin (persisted)"
           echo "Rust toolchain: /home/remote/.rustup (reinstalled per session)"
@@ -1247,7 +1264,7 @@ jobs:
           # Keep project sources, Git metadata, Herdr sessions/worktrees and agent
           # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
-            /workspace /claude-data /herdr-config /cargo-home \
+            /workspace /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
             /home/remote/.local/share/opencode /home/remote/.config/opencode 2>/dev/null || true
           CONTAINER_CLEANUP
@@ -1273,6 +1290,7 @@ jobs:
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
+              "$RUNNER_TEMP/remote-claude-json" \
               "$RUNNER_TEMP/remote-herdr-config" \
               "$RUNNER_TEMP/remote-herdr-worktrees" \
               "$RUNNER_TEMP/remote-cargo-home" || true
@@ -1348,6 +1366,14 @@ jobs:
             --exclude='.credentials.json' \
             --exclude='*/.credentials.json'
 
+          # ~/.claude.json stores Claude account state, personal MCP configuration,
+          # and project trust. Keep it separate from ~/.claude and restrict its mode.
+          if [ -f "$RUNNER_TEMP/remote-claude-json/.claude.json" ]; then
+            chmod 600 "$RUNNER_TEMP/remote-claude-json/.claude.json"
+          fi
+          chmod 700 "$RUNNER_TEMP/remote-claude-json"
+          snapshot_archive claude-json "$RUNNER_TEMP/remote-claude-json"
+
           snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
 
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home" \
@@ -1375,6 +1401,7 @@ jobs:
               opencode-data.tar.gz \
               opencode-config.tar.gz \
               claude-data.tar.gz \
+              claude-json.tar.gz \
               herdr-config.tar.gz \
               herdr-worktrees.tar.gz \
               cargo-home.tar.gz \
@@ -1405,6 +1432,7 @@ jobs:
           cp "$RUNNER_TEMP/opencode-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/claude-json.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-worktrees.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
@@ -1482,6 +1510,7 @@ jobs:
             ${{ runner.temp }}/opencode-data.tar.gz
             ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
+            ${{ runner.temp }}/claude-json.tar.gz
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
