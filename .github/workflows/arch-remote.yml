@@ -765,6 +765,42 @@ jobs:
             fi
           done
 
+      - name: Migrate Legacy Project and OMX Session Data
+        if: always() && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
+        run: |
+          set -euo pipefail
+
+          MIGRATION_ROOT="$RUNNER_TEMP/remote-workspace/.pizzabi-session-migration"
+          [ -d "$MIGRATION_ROOT" ] || {
+            echo "No one-time session migration bundle found."
+            exit 0
+          }
+
+          directory_has_entries() {
+            [ -d "$1" ] && find "$1" -mindepth 1 -maxdepth 1 -print -quit | grep -q .
+          }
+
+          if [ -d "$MIGRATION_ROOT/Projects" ]; then
+            if directory_has_entries "$RUNNER_TEMP/remote-projects"; then
+              echo "::warning::Skipping legacy Projects migration because the new Projects archive already contains data."
+            else
+              cp -a "$MIGRATION_ROOT/Projects/." "$RUNNER_TEMP/remote-projects/"
+              echo "Migrated legacy /home/remote/Projects into its persistent mount."
+            fi
+          fi
+
+          if [ -d "$MIGRATION_ROOT/omx-home" ]; then
+            if directory_has_entries "$RUNNER_TEMP/remote-omx-home-data"; then
+              echo "::warning::Skipping home OMX migration because the new OMX archive already contains data."
+            else
+              cp -a "$MIGRATION_ROOT/omx-home/." "$RUNNER_TEMP/remote-omx-home-data/"
+              echo "Migrated legacy ~/.omx state into its persistent mount."
+            fi
+          fi
+
+          rm -rf "$MIGRATION_ROOT"
+          echo "Legacy session migration bundle processed."
+
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
         with:
