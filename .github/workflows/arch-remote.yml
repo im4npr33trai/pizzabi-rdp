@@ -813,7 +813,7 @@ jobs:
             git openssh-server sudo build-essential pkg-config cmake ninja-build \
             clang lldb vim nano tmux htop btop ripgrep fd-find bat tree fzf \
             zsh fish neovim jq procps iproute2 iputils-ping netcat-openbsd \
-            python3 python3-pip python3-venv nodejs npm \
+            python3 python3-pip python3-venv \
             openjdk-21-jdk pigz \
             docker.io docker-compose-v2 \
             qemu-kvm cpu-checker libvirt-daemon-system libvirt-clients bridge-utils
@@ -827,9 +827,6 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends gh
 
-          log "Installing OpenAI Codex CLI..."
-          npm install --global @openai/codex@latest
-          codex --version
 
           log "Creating remote user and SSH configuration..."
           id remote >/dev/null 2>&1 || useradd --create-home --shell /bin/bash remote
@@ -1017,7 +1014,15 @@ jobs:
               echo "Herdr TUI already installed; skipping installer."
             fi
 
+            if ! command -v codex >/dev/null 2>&1; then
+              echo "Installing OpenAI Codex CLI using the official standalone Linux installer..."
+              curl -fsSL https://chatgpt.com/codex/install.sh | sh
+            else
+              echo "Codex CLI already installed; skipping installer."
+            fi
+
             export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+            codex --version
             if command -v herdr >/dev/null 2>&1 && command -v claude >/dev/null 2>&1; then
               herdr integration install claude
             fi
