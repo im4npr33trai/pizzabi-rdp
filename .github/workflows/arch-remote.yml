@@ -165,6 +165,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
           mkdir -p "$RUNNER_TEMP/remote-claude-json"
+          mkdir -p "$RUNNER_TEMP/remote-codex-data"
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
           mkdir -p "$RUNNER_TEMP/remote-herdr-worktrees"
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
@@ -304,6 +305,7 @@ jobs:
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-claude-data" \
             "$RUNNER_TEMP/remote-claude-json" \
+            "$RUNNER_TEMP/remote-codex-data" \
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
             "$RUNNER_TEMP/remote-opencode-config" \
@@ -323,6 +325,12 @@ jobs:
             echo "Restored Claude global config (~/.claude.json) from Google Drive."
           else
             echo "No separate Claude global config archive in this Drive snapshot; starting with the available state."
+          fi
+          if [ -s "$RESTORE_DIR/codex-data.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/codex-data.tar.gz" -C "$RUNNER_TEMP/remote-codex-data"
+            echo "Restored Codex CLI data and configuration (~/.codex) from Google Drive."
+          else
+            echo "::notice::This snapshot predates Codex persistence; ~/.codex will start empty."
           fi
           tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
           if [ -s "$RESTORE_DIR/herdr-worktrees.tar.gz" ]; then
@@ -683,6 +691,7 @@ jobs:
             "$RUNNER_TEMP/remote-opencode-config" \
             "$RUNNER_TEMP/remote-claude-data" \
             "$RUNNER_TEMP/remote-claude-json" \
+            "$RUNNER_TEMP/remote-codex-data" \
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
             "$RUNNER_TEMP/remote-cargo-home"; do
@@ -706,11 +715,12 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data claude-json opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
+              codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
               opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
@@ -755,6 +765,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
             --volume "$RUNNER_TEMP/remote-claude-json:/claude-json"
+            --volume "$RUNNER_TEMP/remote-codex-data:/home/remote/.codex"
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
             --volume "$RUNNER_TEMP/remote-herdr-worktrees:/home/remote/.herdr/worktrees"
             --volume "$RUNNER_TEMP/remote-cargo-home:/cargo-home"
@@ -802,7 +813,7 @@ jobs:
             git openssh-server sudo build-essential pkg-config cmake ninja-build \
             clang lldb vim nano tmux htop btop ripgrep fd-find bat tree fzf \
             zsh fish neovim jq procps iproute2 iputils-ping netcat-openbsd \
-            python3 python3-pip python3-venv \
+            python3 python3-pip python3-venv nodejs npm \
             openjdk-21-jdk pigz \
             docker.io docker-compose-v2 \
             qemu-kvm cpu-checker libvirt-daemon-system libvirt-clients bridge-utils
@@ -816,6 +827,10 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends gh
 
+          log "Installing OpenAI Codex CLI..."
+          npm install --global @openai/codex@latest
+          codex --version
+
           log "Creating remote user and SSH configuration..."
           id remote >/dev/null 2>&1 || useradd --create-home --shell /bin/bash remote
           usermod -aG sudo remote
@@ -827,7 +842,7 @@ jobs:
             /home/remote/Downloads /home/remote/Projects /home/remote/.local/bin \
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
             /home/remote/.config/opencode \
-            /home/remote/.herdr/worktrees \
+            /home/remote/.herdr/worktrees /home/remote/.codex \
             /claude-data /claude-json /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /claude-json /herdr-config /cargo-home
@@ -835,7 +850,11 @@ jobs:
           if [ -f /claude-json/.claude.json ]; then
             chmod 600 /claude-json/.claude.json
           fi
-          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode
+          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode /home/remote/.codex
+          chmod 700 /home/remote/.codex
+          if [ -f /home/remote/.codex/auth.json ]; then
+            chmod 600 /home/remote/.codex/auth.json
+          fi
 
           # Persist Claude settings, Herdr configuration and Cargo-installed tools.
           # Recreate Rust toolchains per session instead of storing ~/.rustup.
@@ -978,7 +997,7 @@ jobs:
           su - remote -s /bin/bash <<'REMOTE_SETUP'
             set -e
             export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
-            mkdir -p "$HOME/.claude"
+            mkdir -p "$HOME/.claude" "$HOME/.codex"
 
             if ! command -v claude >/dev/null 2>&1; then
               curl -fsSL https://claude.ai/install.sh | bash
@@ -1004,6 +1023,9 @@ jobs:
             fi
             if command -v herdr >/dev/null 2>&1 && command -v opencode >/dev/null 2>&1; then
               herdr integration install opencode
+            fi
+            if command -v herdr >/dev/null 2>&1 && command -v codex >/dev/null 2>&1; then
+              herdr integration install codex
             fi
 
             python3 - <<'PY'
@@ -1058,7 +1080,7 @@ jobs:
           if command -v batcat >/dev/null 2>&1 && [ ! -e /home/remote/.local/bin/bat ]; then
             ln -s "$(command -v batcat)" /home/remote/.local/bin/bat
           fi
-          chown -R remote:remote /home/remote/.local /home/remote/.opencode /home/remote/Android 2>/dev/null || true
+          chown -R remote:remote /home/remote/.local /home/remote/.opencode /home/remote/Android /home/remote/.codex 2>/dev/null || true
 
           log "Starting SSH daemon..."
           /usr/sbin/sshd -t
@@ -1113,6 +1135,7 @@ jobs:
             claude --version
             gh --version
             opencode --version
+            codex --version
             herdr --version
             sdkmanager --version
             adb version
@@ -1146,6 +1169,7 @@ jobs:
           echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
           echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
+          echo "Codex data/config: /home/remote/.codex (persisted, including config.toml and sessions)"
           echo "Claude config: /home/remote/.claude (credentials excluded from artifact)"
           echo "Claude global config: /home/remote/.claude.json (separate private snapshot)"
           echo "Herdr config:  /home/remote/.config/herdr (persisted)"
@@ -1266,7 +1290,8 @@ jobs:
           chown -R "$HOST_UID:$HOST_GID" \
             /workspace /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
-            /home/remote/.local/share/opencode /home/remote/.config/opencode 2>/dev/null || true
+            /home/remote/.local/share/opencode /home/remote/.config/opencode \
+            /home/remote/.codex 2>/dev/null || true
           CONTAINER_CLEANUP
           else
             echo "Container is unavailable; attempting host-side cleanup."
@@ -1291,6 +1316,7 @@ jobs:
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
               "$RUNNER_TEMP/remote-claude-json" \
+              "$RUNNER_TEMP/remote-codex-data" \
               "$RUNNER_TEMP/remote-herdr-config" \
               "$RUNNER_TEMP/remote-herdr-worktrees" \
               "$RUNNER_TEMP/remote-cargo-home" || true
@@ -1374,6 +1400,14 @@ jobs:
           chmod 700 "$RUNNER_TEMP/remote-claude-json"
           snapshot_archive claude-json "$RUNNER_TEMP/remote-claude-json"
 
+          # Codex keeps config.toml, hooks.json, sessions/history and file-backed
+          # authentication under CODEX_HOME (~/.codex). Preserve the full state.
+          chmod 700 "$RUNNER_TEMP/remote-codex-data"
+          if [ -f "$RUNNER_TEMP/remote-codex-data/auth.json" ]; then
+            chmod 600 "$RUNNER_TEMP/remote-codex-data/auth.json"
+          fi
+          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
+
           snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
 
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home" \
@@ -1402,6 +1436,7 @@ jobs:
               opencode-config.tar.gz \
               claude-data.tar.gz \
               claude-json.tar.gz \
+              codex-data.tar.gz \
               herdr-config.tar.gz \
               herdr-worktrees.tar.gz \
               cargo-home.tar.gz \
@@ -1433,6 +1468,7 @@ jobs:
           cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-json.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/codex-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-worktrees.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
@@ -1511,6 +1547,7 @@ jobs:
             ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
             ${{ runner.temp }}/claude-json.tar.gz
+            ${{ runner.temp }}/codex-data.tar.gz
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
