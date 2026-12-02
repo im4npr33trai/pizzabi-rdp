@@ -745,11 +745,9 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in projects omx-home-data claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
-              projects) target="$RUNNER_TEMP/remote-projects" ;;
-              omx-home-data) target="$RUNNER_TEMP/remote-omx-home-data" ;;
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
               codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
