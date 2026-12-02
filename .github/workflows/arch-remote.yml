@@ -1531,6 +1531,8 @@ jobs:
           )
 
           echo "::group::Agent session persistence audit"
+          mkdir -p "$RUNNER_TEMP/remote-codex-data/sessions" "$RUNNER_TEMP/remote-codex-data/archived_sessions"
+          mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
           CODEX_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/sessions" -type f \
             \( -name "rollout-*.jsonl" -o -name "rollout-*.jsonl.zst" \) 2>/dev/null | wc -l | tr -d " ")"
           CODEX_ARCHIVED_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/archived_sessions" -type f \
@@ -1551,6 +1553,8 @@ jobs:
           echo "Codex archived session files: $CODEX_ARCHIVED_SESSION_COUNT"
           echo "OMX project state roots: $OMX_ROOT_COUNT"
           echo "OMX project state files: $OMX_STATE_FILE_COUNT"
+          OMX_HOME_STATE_FILES="$(find "$RUNNER_TEMP/remote-omx-home-data" -type f 2>/dev/null | wc -l | tr -d " ")"
+          echo "Home-level OMX_ROOT files: $OMX_HOME_STATE_FILES"
           echo "Archive contents containing OMX state:"
           OMX_ARCHIVE_ENTRIES=0
           for archive in workspace projects herdr-worktrees; do
