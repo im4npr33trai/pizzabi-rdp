@@ -47,7 +47,7 @@ The workflow:
 4. Validates every ciphertext hash.
 5. Publishes an immutable tag such as `run-123456789-attempt-1`, then advances `latest` only after the immutable push succeeds.
 
-The state image package must remain **Private**. Check the package settings after its first publication. Under the package's **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` read and write access. Do not make this package public: the source archives contain personal workspace data and agent authentication state, even though the GHCR copy is encrypted.
+The state image package must remain **Private**. Check the package settings after its first publication. Under the package's **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` **Admin** access. The publisher needs write access, the export workflow needs read access, and the retention action needs Admin access to delete older versions. The publisher keeps the newest four package versions; if Admin access is missing, the snapshot still publishes but the retention step reports a warning. Do not make this package public: the source archives contain personal workspace data and agent authentication state, even though the GHCR copy is encrypted.
 
 ## Exporting / recovering
 
