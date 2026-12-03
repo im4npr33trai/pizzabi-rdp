@@ -1,4 +1,4 @@
-name: Export Runner State from GHCR
+name: Verify Encrypted Runner State from GHCR
 
 on:
   workflow_dispatch:
@@ -129,16 +129,7 @@ jobs:
           rm -f "$AGE_KEY_FILE"
           echo "AGE_KEY_FILE=" >> "$GITHUB_ENV"
 
-      - name: Export verified state as a short-lived artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pizzabi-state-export-${{ steps.state.outputs.runner_id }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/pizzabi-state-export/
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
-      - name: Write export summary
+      - name: Write verification summary
         env:
           RUNNER_ID: ${{ steps.state.outputs.runner_id }}
           SOURCE_RUN_ID: ${{ steps.state.outputs.source_run_id }}
@@ -146,7 +137,7 @@ jobs:
           SNAPSHOT_TAG: ${{ inputs.snapshot_tag }}
         run: |
           {
-            echo "## Pizzabi runner state export"
+            echo "## Pizzabi runner state verification"
             echo
             printf -- '- Runner: `%s`\n' "$RUNNER_ID"
             printf -- '- State image: `%s:%s`\n' "$GHCR_IMAGE" "$SNAPSHOT_TAG"
@@ -163,3 +154,4 @@ jobs:
           if [ -n "${AGE_KEY_FILE:-}" ]; then
             rm -f "$AGE_KEY_FILE"
           fi
+          rm -rf "$RUNNER_TEMP/pizzabi-state-export" "$RUNNER_TEMP/pizzabi-state-image" "$RUNNER_TEMP/state-files.tsv"
