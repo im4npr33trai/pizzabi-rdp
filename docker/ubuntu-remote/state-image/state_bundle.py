@@ -78,15 +78,13 @@ def validate_archives(directory: Path) -> None:
 
 
 def sanitize_codex_runtime_socket(directory: Path) -> None:
-    """Remove the known ephemeral Codex daemon socket symlink from the snapshot.
+    """Remove Codex's ephemeral app-server daemon socket from its state archive.
 
-    This link points into /tmp and is invalid after the source runner exits. Only
-    the exact Codex socket entry and daemon path format are eligible for removal.
-    The original archive checksum is verified before rewriting; the checksum
-    manifest is then updated for the sanitized archive.
+    This is a runtime endpoint under /tmp, not durable Codex user state. It can
+    appear as a symlink, hardlink, or regular placeholder depending on how the
+    daemon and archive were created. Remove only the exact archive member.
     """
     import copy
-    import re
 
     archive = directory / "codex-data.tar.gz"
     checksum_file = directory / "checksums.sha256"
@@ -103,36 +101,50 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
     if not expected or sha256(archive) != expected:
         raise ValueError("Original codex-data.tar.gz checksum mismatch before sanitization")
 
-    temp_archive = archive.with_suffix(".tar.gz.sanitizing")
+    def normalized_name(name: str) -> str:
+        while name.startswith("./"):
+            name = name[2:]
+        return name.rstrip("/")
+
+    temp_archive = archive.with_name(archive.name + ".sanitizing")
     removed = 0
+    found = []
     try:
         with tarfile.open(archive, "r:gz") as source, tarfile.open(temp_archive, "w:gz") as target:
             for member in source:
-                if (
-                    member.name.lstrip("./") == "app-server-daemon/daemon-updater.sock"
-                    and (member.issym() or member.islnk())
-                    and re.fullmatch(
-                        r"/tmp/codex-daemon-[0-9]+/[0-9a-f]{32,128}",
-                        member.linkname,
-                    )
-                ):
+                member_name = normalized_name(member.name)
+                if member_name == "app-server-daemon/daemon-updater.sock":
+                    found.append((member.name, member.type, member.linkname, member.isfile(), member.issym(), member.islnk()))
+                    # The daemon socket is never portable user data. Drop this one
+                    # exact path regardless of tar member type or its /tmp target.
                     removed += 1
                     continue
                 info = copy.copy(member)
                 data = source.extractfile(member) if member.isfile() else None
                 target.addfile(info, data)
+
         if removed:
             temp_archive.replace(archive)
             new_digest = sha256(archive)
             checksum_lines = []
             for line in lines:
                 digest, separator, name = line.partition("  ")
-                checksum_lines.append(f"{new_digest}  {name}" if separator and name == "codex-data.tar.gz" else line)
+                checksum_lines.append(
+                    f"{new_digest}  {name}"
+                    if separator and name == "codex-data.tar.gz"
+                    else line
+                )
             checksum_file.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
-            print(f"Removed {removed} stale Codex daemon socket link(s); updated codex-data.tar.gz checksum.")
         else:
             temp_archive.unlink(missing_ok=True)
-            print("No stale Codex daemon socket link found; snapshot unchanged.")
+
+        print(f"Codex socket sanitizer: archive={archive.name}, removed={removed}")
+        for name, member_type, linkname, is_file, is_symlink, is_hardlink in found:
+            print(
+                "Removed Codex runtime member: "
+                f"name={name!r}, type={member_type!r}, linkname={linkname!r}, "
+                f"file={is_file}, symlink={is_symlink}, hardlink={is_hardlink}"
+            )
     finally:
         temp_archive.unlink(missing_ok=True)
 
