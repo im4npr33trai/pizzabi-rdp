@@ -69,7 +69,7 @@ def validate_archives(directory: Path) -> None:
                         )
                     base = member_path.parent.parts if member.issym() else ()
                     try:
-                        resolved_target = _normalized_archive_path(target.parts, base=base)
+                        _normalized_archive_path(target.parts, base=base)
                     except ValueError as error:
                         raise ValueError(
                             f"Unsafe link in {archive.name}: {member.name!r} -> {link_text!r}"
