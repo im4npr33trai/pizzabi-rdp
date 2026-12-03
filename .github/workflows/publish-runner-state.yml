@@ -184,6 +184,7 @@ jobs:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           SOURCE_REF: ${{ steps.source.outputs.source_ref }}
           SOURCE_ARTIFACT_NAME: ${{ steps.source.outputs.artifact_name }}
+          SOURCE_REPOSITORY: ${{ steps.source.outputs.source_repository }}
           IMMUTABLE_TAG: ${{ steps.source.outputs.immutable_tag }}
         shell: bash
         run: |
@@ -263,6 +264,7 @@ jobs:
               "source_run_attempt": os.environ["SOURCE_RUN_ATTEMPT"],
               "source_sha": os.environ["SOURCE_SHA"],
               "source_ref": os.environ["SOURCE_REF"],
+              "source_repository": os.environ["SOURCE_REPOSITORY"],
               "source_artifact_name": os.environ["SOURCE_ARTIFACT_NAME"],
               "created_at": datetime.now(timezone.utc).isoformat(),
               "encryption": {
