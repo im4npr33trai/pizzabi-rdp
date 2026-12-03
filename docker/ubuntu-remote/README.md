@@ -38,3 +38,7 @@ The package may need to be changed to **Public** in GitHub Packages before the f
 ## Rollout
 
 The existing arch-remote.yml workflow continues using ubuntu:24.04 until this image has built successfully, the GHCR package is readable from the fork, and a complete remote-runner smoke test has passed. Only then should the runner workflow switch to the immutable sha tag.
+
+## Encrypted persistent state
+
+Runner snapshots are also backed up as encrypted OCI images in the separate private package `ghcr.io/imanpr33trai/pizzabi-rdp-state`. This is separate from the Ubuntu development image. See [state-image/README.md](state-image/README.md) for the age key setup, publish workflow, and manual export/recovery steps.
