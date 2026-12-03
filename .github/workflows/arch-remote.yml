@@ -1327,6 +1327,35 @@ jobs:
           echo "rotation_due=true" >> "$GITHUB_OUTPUT"
           echo "The 5h40 runner lifetime completed. Starting cleanup and snapshot."
 
+      - name: Flush Herdr Sessions Before Snapshot
+        if: always()
+        run: |
+          set -euo pipefail
+
+          if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
+            echo "Remote container is unavailable; skipping Herdr shutdown."
+            exit 0
+          fi
+
+          # Herdr saves its layout and session references on graceful server stop.
+          # Closing panes lets agent CLIs flush their latest transcript/database writes
+          # before the persistent directories are archived.
+          if docker exec linux-remote su - remote -s /bin/bash -c '
+            if command -v herdr >/dev/null 2>&1; then
+              herdr server stop
+            else
+              echo "Herdr is not installed."
+            fi
+          '; then
+            echo "Herdr server stopped gracefully."
+          else
+            echo "::notice::No active Herdr server was stopped; continuing with filesystem sync."
+          fi
+
+          docker exec -u 0 linux-remote sync
+          sleep 2
+          echo "Remote filesystem sync completed before snapshot."
+
       - name: Cleanup Generated Workspace and Cargo Build Caches
         id: cleanup
         if: always()
