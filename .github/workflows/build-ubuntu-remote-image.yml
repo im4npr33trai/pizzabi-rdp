@@ -80,9 +80,9 @@ jobs:
           {
             echo "## Pizzabi remote image"
             echo
-            echo "- Stable tag: `${IMAGE_NAME}:${{ steps.tags.outputs.stable }}`"
-            echo "- Immutable tag: `${IMAGE_NAME}:${{ steps.tags.outputs.revision }}`"
-            echo "- Source revision: `${GITHUB_SHA}`"
+            printf -- '- Stable tag: `%s:%s`\n' "$IMAGE_NAME" "${{ steps.tags.outputs.stable }}"
+            printf -- '- Immutable tag: `%s:%s`\n' "$IMAGE_NAME" "${{ steps.tags.outputs.revision }}"
+            printf -- '- Source revision: `%s`\n' "$GITHUB_SHA"
             echo "- Image validation: passed"
             echo
             echo "The runner workflow has not been switched to this image yet. Switch only after the package is available to the fork and a smoke-tested runner session succeeds."
