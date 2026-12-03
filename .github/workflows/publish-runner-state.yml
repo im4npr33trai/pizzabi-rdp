@@ -10,6 +10,11 @@ on:
       - Singh
   workflow_dispatch:
     inputs:
+      source_repository:
+        description: "Repository that ran arch-remote.yml (supports the primary repo or its fork)"
+        required: true
+        default: imanpr33trai/pizzabi-rdp
+        type: string
       source_run_id:
         description: "Completed arch-remote.yml run ID to publish (manual retry)"
         required: true
@@ -55,7 +60,8 @@ jobs:
       - name: Resolve and validate source runner run
         id: source
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          DISPATCH_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           DISPATCH_RUN_ID: ${{ inputs.source_run_id }}
           EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
           EVENT_NAME: ${{ github.event_name }}
@@ -64,10 +70,21 @@ jobs:
           set -Eeuo pipefail
 
           if [ "$EVENT_NAME" = "workflow_run" ]; then
+            SOURCE_REPOSITORY="$GITHUB_REPOSITORY"
             SOURCE_RUN_ID="$EVENT_RUN_ID"
           else
+            SOURCE_REPOSITORY="$DISPATCH_SOURCE_REPOSITORY"
             SOURCE_RUN_ID="$DISPATCH_RUN_ID"
           fi
+
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::source_repository must be in owner/repo form."
+            exit 1
+          fi
+          case "$SOURCE_REPOSITORY" in
+            imanpr33trai/pizzabi-rdp|im4npr33trai/pizzabi-rdp) ;;
+            *) echo "::error::Only the primary Pizzabi repository and its configured fork are allowed."; exit 1 ;;
+          esac
 
           if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
             echo "::error::source_run_id must be a numeric GitHub Actions run ID."
@@ -75,15 +92,19 @@ jobs:
           fi
 
           RUN_JSON="$RUNNER_TEMP/source-run.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUN_JSON"
+          gh api "repos/$SOURCE_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUN_JSON"
 
-          python3 - "$RUN_JSON" ".github/runner-persistence.json" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$RUN_JSON" ".github/runner-persistence.json" "$SOURCE_REPOSITORY" >> "$GITHUB_OUTPUT" <<'PY'
           import json
           import re
           import sys
 
           run = json.load(open(sys.argv[1], encoding="utf-8"))
           config = json.load(open(sys.argv[2], encoding="utf-8"))
+          source_repository = sys.argv[3]
+          actual_repository = str(run.get("repository", {}).get("full_name", ""))
+          if actual_repository and actual_repository.lower() != source_repository.lower():
+              raise SystemExit("Source run repository does not match the selected source_repository")
 
           expected_path = ".github/workflows/arch-remote.yml"
           if run.get("path") != expected_path:
@@ -104,6 +125,7 @@ jobs:
           artifact_name = f"linux-remote-workspace-{runner_id}-{run_id}-{attempt}"
 
           outputs = {
+              "source_repository": source_repository,
               "source_run_id": run_id,
               "source_run_number": str(run["run_number"]),
               "source_run_attempt": attempt,
@@ -138,8 +160,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ${{ steps.source.outputs.artifact_name }}
+          repository: ${{ steps.source.outputs.source_repository }}
           run-id: ${{ steps.source.outputs.source_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.SOURCE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/runner-snapshot
 
       - name: Verify source snapshot and checksums
