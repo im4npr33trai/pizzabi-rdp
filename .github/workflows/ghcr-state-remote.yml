@@ -181,6 +181,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           STATE="$RUNNER_TEMP/pizzabi-live-state"
+          KVM_ARGS=()
+          if [ -e /dev/kvm ]; then KVM_ARGS+=(--device /dev/kvm); else echo "::notice::/dev/kvm is unavailable; Android emulator hardware acceleration will not be available in this session."; fi
           docker run -d --name "$CONTAINER_NAME" --restart=no -p 2222:2222 \
             -v "$STATE/workspace:/workspace" \
             -v "$STATE/projects:/home/remote/Projects" \
