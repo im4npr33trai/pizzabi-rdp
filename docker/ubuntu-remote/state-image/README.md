@@ -5,11 +5,11 @@ This is a separate OCI package for **encrypted runner snapshots**. It is not the
 - Development image: `ghcr.io/imanpr33trai/pizzabi-rdp:ubuntu24.04`
 - State package: `ghcr.io/imanpr33trai/pizzabi-rdp-state`
 
-The publisher copies the already-verified runner artifact into an OCI image only after encrypting every archive with age. The image contains ciphertext, an unencrypted metadata manifest, and ciphertext hashes. It never contains the age private identity.
+The publisher encrypts every snapshot archive with age before building the OCI image. GHCR stores immutable image versions; it does not supply a writable volume that persists between GitHub-hosted runner VMs.
 
-## One-time encryption setup
+## Encryption setup
 
-Generate the age identity on a trusted local machine:
+Generate an age identity on a trusted local machine:
 
 ```bash
 mkdir -p ~/.config/age
@@ -19,43 +19,28 @@ chmod 600 ~/.config/age/pizzabi-state-identity.txt
 age-keygen -y ~/.config/age/pizzabi-state-identity.txt
 ```
 
-The final command prints the public recipient beginning with `age1`. Configure these in **imanpr33trai/pizzabi-rdp → Settings → Secrets and variables → Actions**:
+Configure in **imanpr33trai/pizzabi-rdp → Settings → Secrets and variables → Actions**:
 
 | Type | Name | Value |
 |---|---|---|
-| Variable | `PIZZABI_STATE_AGE_RECIPIENT` | The public `age1...` recipient |
-| Secret | `PIZZABI_STATE_AGE_IDENTITY` | The complete contents of `pizzabi-state-identity.txt` |
+| Variable | `PIZZABI_STATE_AGE_RECIPIENT` | Public `age1...` recipient |
+| Secret | `PIZZABI_STATE_AGE_IDENTITY` | Complete private identity file |
 
-Keep the private identity file offline or in a trusted password manager. Never commit it, upload it as an artifact, or paste it into an issue or workflow log. Losing this identity means the encrypted GHCR snapshots cannot be decrypted.
+Keep the private identity offline or in a password manager. Never commit it, upload it as an artifact, or print it in logs. Losing it means the encrypted snapshots cannot be decrypted.
 
-## Publishing
+## Publish
 
-`.github/workflows/publish-runner-state.yml` automatically runs after a successful `arch-remote.yml` run on `Singh` **inside the primary repository**.
+`.github/workflows/publish-runner-state.yml` runs after a successful runner workflow in the primary repository on `Singh`. For a run from the fork, manually dispatch this workflow in the primary repository and provide the fork name and completed run ID. Cross-repository publishing needs `SOURCE_REPO_TOKEN` with Actions read access to the fork.
 
-When the runner was launched from the fork, the event does not reach the primary repository. In that case, run **Actions → Publish Encrypted Runner State to GHCR → Run workflow** in the primary repository on branch `Singh`, set:
-- `source_repository` to `im4npr33trai/pizzabi-rdp`
-- `source_run_id` to the completed runner workflow run ID
+The workflow validates the source artifact and checksums, encrypts all 13 archives plus manifest/checksum files, verifies ciphertext hashes, pushes an immutable `run-<id>-attempt-<n>` tag, then advances `latest` only after the immutable push succeeds.
 
-Cross-repository publishing requires a `SOURCE_REPO_TOKEN` secret in the primary repository with read access to Actions artifacts in the fork. A fine-grained token needs Actions: read access to that repository. The workflow only accepts the primary repository or this configured fork as its source.
+Keep this package **Private**. Under its **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` the package permissions required to publish, read and apply retention (Admin is currently required by the retention action). Never make this package public: the snapshot includes private workspace data and agent authentication/session state.
 
-For a runner run from the primary repository, use `imanpr33trai/pizzabi-rdp` as the source repository. The workflow can also be dispatched manually with the source run ID to republish a previous snapshot.
+## Verify and recover
 
-The workflow:
-1. Resolves the exact source run and runner-specific artifact.
-2. Checks the source artifact name, runner ID, source run ID, complete archive set, and SHA-256 manifest.
-3. Encrypts the 13 tar archives, the snapshot manifest, and the checksum file independently with age.
-4. Validates every ciphertext hash.
-5. Publishes an immutable tag such as `run-123456789-attempt-1`, then advances `latest` only after the immutable push succeeds.
+Run **Actions → Verify Encrypted Runner State from GHCR** on `Singh`, choosing `latest` or an immutable tag. This verifies ciphertext, decrypts in the temporary runner, and validates source checksums. It does not publish plaintext artifacts.
 
-The state image package must remain **Private**. Check the package settings after its first publication. Under the package's **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` **Admin** access. The publisher needs write access, the verification workflow needs read access, and the retention action needs Admin access to delete older versions. The publisher keeps the newest four package versions; if Admin access is missing, the snapshot still publishes but the retention step reports a warning. Do not make this package public: the source archives contain personal workspace data and agent authentication state, even though the GHCR copy is encrypted.
-
-## Verifying / recovering
-
-Run **Actions → Verify Encrypted Runner State from GHCR → Run workflow** on branch `Singh`. Choose `latest` or an immutable `run-...` tag.
-
-The workflow pulls the selected image, verifies the encrypted payload hashes, decrypts the files temporarily on the GitHub-hosted runner, validates the original snapshot manifest and SHA-256 checksums, and then removes the decrypted temporary files. It does **not** upload plaintext state as an Actions artifact.
-
-For an actual local recovery, use a trusted machine with Docker, age, Python 3, this repository checked out, and the age identity file created above. Create a GitHub token authorized to read this private GHCR package, then run:
+For local recovery, use a trusted machine with Docker, age, Python 3, this repository checked out, and the age identity file:
 
 ```bash
 read -rp "GitHub username: " GHCR_USERNAME
@@ -69,18 +54,12 @@ export GHCR_TOKEN
 unset GHCR_TOKEN
 ```
 
-You can replace `latest` with an immutable tag such as `run-123456789-attempt-1`. The script pulls the encrypted OCI image, verifies its manifest and ciphertext hashes, decrypts all 13 archives plus the source manifest and checksum file into a new mode-700 directory, and verifies the original source checksums. It refuses to overwrite a non-empty output directory.
-
-The recovered files are compressed tar archives; the script does not automatically extract them into your home directory or replace live state. Inspect the manifest and contents before restoring. Keep the resulting directory private: it contains agent credentials, sessions, shell history, workspace files and configuration. Do not upload it to a public repository or artifact.
+The script verifies the OCI manifest/ciphertext, decrypts into a new mode-700 directory, validates source checksums, and rejects unsafe archive paths and special files. It refuses to overwrite an existing output directory. It does **not** extract archives into a home directory or replace live state. Inspect archives before restoring.
 
 ## Current rollout boundary
 
-The existing `.github/workflows/arch-remote.yml` has intentionally not been changed. It still restores from its current GitHub Artifact / Google Drive paths and continues uploading its existing artifact. This workflow therefore creates a verified, encrypted GHCR backup alongside the current persistence mechanism; it does not yet make GHCR the runner's automatic restore source.
+The current `.github/workflows/arch-remote.yml` remains unchanged. It still restores from its existing GitHub Artifact / Google Drive mechanism and uploads its existing artifact. GHCR is currently a separate encrypted backup—not yet the automatic restore source. The runner also still starts `ubuntu:24.04`; the published development image is not yet selected by the runner.
 
-Until that integration is approved, the existing runner workflow still uploads its original, unencrypted GitHub Actions artifact with its configured 30-day retention. GHCR encryption does not retroactively protect or remove that artifact.
+**Important exposure:** the repository and its fork are public. Existing unencrypted GitHub Actions snapshot artifacts may therefore be downloadable by anyone with repository read access while retained. GHCR encryption does not protect or remove those originals. The runner snapshot includes agent auth state, workspace files, histories and configuration. Treat old snapshots as exposed: rotate/revoke credentials that may have been stored in them. Consider making the runner repositories private and do not delete existing recovery data until a verified encrypted restore path has been exercised.
 
-**Important current exposure:** both `imanpr33trai/pizzabi-rdp` and `im4npr33trai/pizzabi-rdp` were confirmed public when this workflow was added. GitHub says anyone with read access to a repository can download its workflow artifacts. Because public repositories grant public read access, the existing unencrypted runner snapshot artifacts can be downloaded by other GitHub users while they remain available. Those snapshots contain agent authentication state, workspace files, histories and configuration. The GHCR publisher creates a separately encrypted copy; it does not make the original artifact private, and the original 30-day artifact remains in place.
-
-The safest next step is to make the runner repository private, or explicitly approve a later change that encrypts the snapshot before it is uploaded and migrates restore away from the plaintext artifacts. Do not delete old artifacts until a verified replacement restore exists. No repository visibility or runner workflow settings were changed as part of this implementation.
-
-The verification workflow decrypts only into the temporary GitHub-hosted runner and removes those files; for actual recovery, use `restore-local.sh` on a trusted machine. Automatic restore from GHCR can be integrated into the runner workflow in a later change, after you explicitly approve editing `arch-remote.yml`.
+Automatic GHCR restore, switching the runner to the prebuilt Ubuntu image, and disabling plaintext artifact publication require a separate deliberate change to `arch-remote.yml`.
