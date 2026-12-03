@@ -79,11 +79,11 @@ def validate_archives(directory: Path) -> None:
 
 
 def sanitize_codex_runtime_socket(directory: Path) -> None:
-    """Remove Codex's ephemeral app-server daemon socket from its state archive.
+    """Remove known ephemeral Codex app-server sockets from the state archive.
 
-    This is a runtime endpoint under /tmp, not durable Codex user state. It can
-    appear as a symlink, hardlink, or regular placeholder depending on how the
-    daemon and archive were created. Remove only the exact archive member.
+    These runtime endpoints under /tmp are not durable user state. They can
+    appear as symlinks, hardlinks, or regular placeholders depending on how
+    the daemon and archive were created. Remove only exact known archive paths.
     """
     import copy
 
@@ -107,6 +107,10 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
             name = name[2:]
         return name.rstrip("/")
 
+    runtime_socket_paths = {
+        "app-server-daemon/daemon-updater.sock",
+        "app-server-control/app-server-control.sock",
+    }
     temp_archive = archive.with_name(archive.name + ".sanitizing")
     removed = 0
     changed = False
@@ -115,10 +119,10 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
         with tarfile.open(archive, "r:gz") as source, tarfile.open(temp_archive, "w:gz") as target:
             for member in source:
                 member_name = normalized_name(member.name)
-                if member_name == "app-server-daemon/daemon-updater.sock":
+                if member_name in runtime_socket_paths:
                     found.append((member.name, member.type, member.linkname, member.isfile(), member.issym(), member.islnk()))
-                    # The daemon socket is never portable user data. Drop this one
-                    # exact path regardless of tar member type or its /tmp target.
+                    # These daemon sockets are never portable user data. Drop only
+                    # the explicitly enumerated paths, regardless of tar member type.
                     removed += 1
                     changed = True
                     continue
