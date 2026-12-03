@@ -109,6 +109,7 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
 
     temp_archive = archive.with_name(archive.name + ".sanitizing")
     removed = 0
+    changed = False
     found = []
     try:
         with tarfile.open(archive, "r:gz") as source, tarfile.open(temp_archive, "w:gz") as target:
@@ -119,6 +120,7 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
                     # The daemon socket is never portable user data. Drop this one
                     # exact path regardless of tar member type or its /tmp target.
                     removed += 1
+                    changed = True
                     continue
                 info = copy.copy(member)
                 if info.issym() and info.linkname.startswith("/"):
@@ -143,6 +145,7 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
                         normalized_target,
                         start=member_parent or ".",
                     )
+                    changed = True
                     print(
                         "Rewrote internal absolute Codex symlink: "
                         f"name={info.name!r}, target={member.linkname!r}, "
@@ -151,7 +154,7 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
                 data = source.extractfile(member) if member.isfile() else None
                 target.addfile(info, data)
 
-        if removed:
+        if changed:
             temp_archive.replace(archive)
             new_digest = sha256(archive)
             checksum_lines = []
@@ -166,7 +169,10 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
         else:
             temp_archive.unlink(missing_ok=True)
 
-        print(f"Codex socket sanitizer: archive={archive.name}, removed={removed}")
+        print(
+            f"Codex sanitizer: archive={archive.name}, removed={removed}, "
+            f"rewritten={changed and removed == 0}"
+        )
         for name, member_type, linkname, is_file, is_symlink, is_hardlink in found:
             print(
                 "Removed Codex runtime member: "
