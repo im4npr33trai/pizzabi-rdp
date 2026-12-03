@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -120,6 +121,33 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
                     removed += 1
                     continue
                 info = copy.copy(member)
+                if info.issym() and info.linkname.startswith("/"):
+                    codex_root = "/home/remote/.codex/"
+                    if not info.linkname.startswith(codex_root):
+                        raise ValueError(
+                            "Refusing absolute Codex symlink outside CODEX_HOME: "
+                            f"{info.name!r} -> {info.linkname!r}"
+                        )
+                    target_path = info.linkname[len(codex_root):]
+                    normalized_target = posixpath.normpath(target_path)
+                    if (
+                        normalized_target in ("", ".", "..")
+                        or normalized_target.startswith("../")
+                    ):
+                        raise ValueError(
+                            "Refusing absolute Codex symlink escaping CODEX_HOME: "
+                            f"{info.name!r} -> {info.linkname!r}"
+                        )
+                    member_parent = posixpath.dirname(normalized_name(info.name))
+                    info.linkname = posixpath.relpath(
+                        normalized_target,
+                        start=member_parent or ".",
+                    )
+                    print(
+                        "Rewrote internal absolute Codex symlink: "
+                        f"name={info.name!r}, target={member.linkname!r}, "
+                        f"relative_target={info.linkname!r}"
+                    )
                 data = source.extractfile(member) if member.isfile() else None
                 target.addfile(info, data)
 
