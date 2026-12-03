@@ -114,7 +114,7 @@ class ValidateArchivesTests(unittest.TestCase):
                 handle.addfile(regular, io.BytesIO(b"keep"))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             (directory / "checksums.sha256").write_text(
-                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+                f"{digest}  codex-data.tar.gz\n", encoding="utf-8"
             )
 
             sanitize_codex_runtime_socket(directory)
@@ -134,7 +134,7 @@ class ValidateArchivesTests(unittest.TestCase):
                 handle.addfile(self.symlink("app-server-daemon/other-link", "/etc/passwd"))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             (directory / "checksums.sha256").write_text(
-                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+                f"{digest}  codex-data.tar.gz\n", encoding="utf-8"
             )
 
             sanitize_codex_runtime_socket(directory)
