@@ -123,21 +123,6 @@ jobs:
           python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source --directory "$DECRYPT_DIR" --runner-id "$RUNNER_ID" --run-id "$source_run_id" --artifact-name "$source_artifact"
 
           # Extract only after the complete encrypted and plaintext snapshot has passed validation.
-          declare -A ARCHIVE_TARGETS=(
-            [workspace.tar.gz]="$STAGE_DIR/workspace"
-            [projects.tar.gz]="$STAGE_DIR/projects"
-            [omx-home-data.tar.gz]="$STAGE_DIR/omx"
-            [omx-runs-data.tar.gz]="$STAGE_DIR/omx-runs"
-            [opencode-data.tar.gz]="$STAGE_DIR/opencode-data"
-            [opencode-config.tar.gz]="$STAGE_DIR/opencode-config"
-            [claude-data.tar.gz]="$STAGE_DIR/claude"
-            [claude-json.tar.gz]="$STAGE_DIR/claude-json"
-            [codex-data.tar.gz]="$STAGE_DIR/codex"
-            [shell-state.tar.gz]="$STAGE_DIR/shell-state"
-            [herdr-config.tar.gz]="$STAGE_DIR/herdr-config"
-            [herdr-worktrees.tar.gz]="$STAGE_DIR/herdr-worktrees"
-            [cargo-home.tar.gz]="$STAGE_DIR/cargo"
-          )
           export DECRYPT_DIR STAGE_DIR
           python3 - <<'PY'
           import os
@@ -190,7 +175,6 @@ jobs:
             cp -a "$STAGE_DIR/$name/." "${LIVE_TARGETS[$name]}/"
           done
           sudo chown -R 1000:1000 "$RUNNER_TEMP/pizzabi-live-state"
-          chmod -R u+rwX "$RUNNER_TEMP/pizzabi-live-state"
           echo "Restored state from $STATE_IMAGE:$STATE_TAG (source run $source_run_id)."
 
       - name: Pull and verify immutable development image
