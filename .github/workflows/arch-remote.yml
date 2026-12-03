@@ -163,6 +163,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-workspace"
           mkdir -p "$RUNNER_TEMP/remote-projects"
           mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
+          mkdir -p "$RUNNER_TEMP/remote-omx-runs-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
@@ -306,6 +307,7 @@ jobs:
             "$RUNNER_TEMP/remote-workspace" \
             "$RUNNER_TEMP/remote-projects" \
             "$RUNNER_TEMP/remote-omx-home-data" \
+            "$RUNNER_TEMP/remote-omx-runs-data" \
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-claude-data" \
             "$RUNNER_TEMP/remote-claude-json" \
@@ -328,6 +330,12 @@ jobs:
           if [ -s "$RESTORE_DIR/omx-home-data.tar.gz" ]; then
             tar -xzf "$RESTORE_DIR/omx-home-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-home-data"
             echo "Restored home-level OMX_ROOT data (~/.omx) from Google Drive."
+          fi
+          if [ -s "$RESTORE_DIR/omx-runs-data.tar.gz" ]; then
+            tar -xzf "$RESTORE_DIR/omx-runs-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-runs-data"
+            echo "Restored Madmax isolated OMX runs (~/.omx-runs) from Google Drive."
+          else
+            echo "::notice::No dedicated Madmax run archive in this snapshot; ~/.omx-runs starts empty."
           fi
           tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
           if [ -s "$RESTORE_DIR/opencode-config.tar.gz" ]; then
@@ -703,6 +711,7 @@ jobs:
             "$RUNNER_TEMP/remote-workspace" \
             "$RUNNER_TEMP/remote-projects" \
             "$RUNNER_TEMP/remote-omx-home-data" \
+            "$RUNNER_TEMP/remote-omx-runs-data" \
             "$RUNNER_TEMP/remote-opencode-data" \
             "$RUNNER_TEMP/remote-opencode-config" \
             "$RUNNER_TEMP/remote-claude-data" \
@@ -745,12 +754,13 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data claude-json codex-data opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data claude-json codex-data omx-runs-data opencode-config herdr-config herdr-worktrees cargo-home; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
               claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
               codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
+              omx-runs-data) target="$RUNNER_TEMP/remote-omx-runs-data" ;;
               opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
@@ -829,6 +839,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-workspace:/workspace"
             --volume "$RUNNER_TEMP/remote-projects:/home/remote/Projects"
             --volume "$RUNNER_TEMP/remote-omx-home-data:/home/remote/.omx"
+            --volume "$RUNNER_TEMP/remote-omx-runs-data:/home/remote/.omx-runs"
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
@@ -940,7 +951,7 @@ jobs:
             /home/remote/.local/share /home/remote/.config /home/remote/.rustup \
             /home/remote/.config/opencode \
             /home/remote/.herdr/worktrees /home/remote/.codex \
-            /home/remote/Projects /home/remote/.omx \
+            /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs \
             /claude-data /claude-json /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /claude-json /herdr-config /cargo-home
@@ -948,7 +959,7 @@ jobs:
           if [ -f /claude-json/.claude.json ]; then
             chmod 600 /claude-json/.claude.json
           fi
-          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode /home/remote/.codex /home/remote/Projects /home/remote/.omx
+          chown -R remote:remote /home/remote/.herdr/worktrees /home/remote/.config/opencode /home/remote/.codex /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs
           chmod 700 /home/remote/.omx
           chmod 700 /home/remote/.codex
           if [ -f /home/remote/.codex/auth.json ]; then
@@ -1416,7 +1427,7 @@ jobs:
           done
 
           echo "Workspace and project sizes after cleanup:"
-          du -sh /workspace /home/remote/Projects /home/remote/.omx /home/remote/.herdr/worktrees 2>/dev/null || true
+          du -sh /workspace /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs /home/remote/.herdr/worktrees 2>/dev/null || true
           echo "Largest workspace directories after cleanup:"
           du -x -h --max-depth=2 /workspace 2>/dev/null | sort -h | tail -25 || true
           echo "Largest Herdr worktree directories after cleanup:"
@@ -1425,7 +1436,7 @@ jobs:
           # Keep project sources, Git metadata, Herdr sessions/worktrees and agent
           # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
-            /workspace /home/remote/Projects /home/remote/.omx \
+            /workspace /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs \
             /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
             /home/remote/Projects /home/remote/.omx \
@@ -1452,6 +1463,7 @@ jobs:
               "$RUNNER_TEMP/remote-workspace" \
               "$RUNNER_TEMP/remote-projects" \
               "$RUNNER_TEMP/remote-omx-home-data" \
+              "$RUNNER_TEMP/remote-omx-runs-data" \
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
@@ -1524,6 +1536,7 @@ jobs:
           snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive projects "$RUNNER_TEMP/remote-projects" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
+          snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
 
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
@@ -1570,6 +1583,7 @@ jobs:
               workspace.tar.gz \
               projects.tar.gz \
               omx-home-data.tar.gz \
+              omx-runs-data.tar.gz \
               opencode-data.tar.gz \
               opencode-config.tar.gz \
               claude-data.tar.gz \
@@ -1596,6 +1610,7 @@ jobs:
               ("Claude global config", root / "remote-claude-json", root / "claude-json.tar.gz"),
               ("Codex data", root / "remote-codex-data", root / "codex-data.tar.gz"),
               ("OMX home data", root / "remote-omx-home-data", root / "omx-home-data.tar.gz"),
+              ("OMX Madmax run data", root / "remote-omx-runs-data", root / "omx-runs-data.tar.gz"),
               ("Herdr config and session state", root / "remote-herdr-config", root / "herdr-config.tar.gz"),
               ("Cargo home", root / "remote-cargo-home", root / "cargo-home.tar.gz"),
           ]
@@ -1698,6 +1713,7 @@ jobs:
           cp "$RUNNER_TEMP/workspace.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/projects.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/omx-home-data.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/omx-runs-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
@@ -1779,6 +1795,7 @@ jobs:
             ${{ runner.temp }}/workspace.tar.gz
             ${{ runner.temp }}/projects.tar.gz
             ${{ runner.temp }}/omx-home-data.tar.gz
+            ${{ runner.temp }}/omx-runs-data.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
             ${{ runner.temp }}/opencode-config.tar.gz
             ${{ runner.temp }}/claude-data.tar.gz
