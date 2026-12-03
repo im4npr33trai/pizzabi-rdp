@@ -1,6 +1,6 @@
 name: Ubuntu Headless Development Runner + Tailscale + SSH
 
-"on":
+on:
   workflow_dispatch:
     inputs:
       continue_runner:
@@ -766,18 +766,18 @@ jobs:
           if ! grep -Fq "# Pizzabi persistent Bash history" /shell-state/.bashrc; then
             cat >> /shell-state/.bashrc <<'PIZZABI_BASH_HISTORY'
 
-# Pizzabi persistent Bash history
-if [[ $- == *i* ]]; then
-  export HISTFILE="$HOME/.bash_history"
-  export HISTSIZE=100000
-  export HISTFILESIZE=200000
-  shopt -s histappend
-  case ";${PROMPT_COMMAND:-};" in
-    *";history -a;"*) ;;
-    *) PROMPT_COMMAND="history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
-  esac
-fi
-PIZZABI_BASH_HISTORY
+          # Pizzabi persistent Bash history
+          if [[ $- == *i* ]]; then
+            export HISTFILE="$HOME/.bash_history"
+            export HISTSIZE=100000
+            export HISTFILESIZE=200000
+            shopt -s histappend
+            case ";${PROMPT_COMMAND:-};" in
+              *";history -a;"*) ;;
+              *) PROMPT_COMMAND="history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
+            esac
+          fi
+          PIZZABI_BASH_HISTORY
           fi
           chown -R remote:remote /shell-state
           chmod 700 /shell-state
