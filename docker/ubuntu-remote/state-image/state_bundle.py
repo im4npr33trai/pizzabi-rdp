@@ -110,8 +110,11 @@ def sanitize_codex_runtime_socket(directory: Path) -> None:
             for member in source:
                 if (
                     member.name.lstrip("./") == "app-server-daemon/daemon-updater.sock"
-                    and member.issym()
-                    and re.fullmatch(r"/tmp/codex-daemon-[0-9]+/[0-9a-f]{64}", member.linkname)
+                    and (member.issym() or member.islnk())
+                    and re.fullmatch(
+                        r"/tmp/codex-daemon-[0-9]+/[0-9a-f]{32,128}",
+                        member.linkname,
+                    )
                 ):
                     removed += 1
                     continue
