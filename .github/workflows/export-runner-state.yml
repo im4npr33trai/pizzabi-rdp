@@ -1,0 +1,165 @@
+name: Export Runner State from GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      snapshot_tag:
+        description: "Immutable run tag or latest"
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: pizzabi-runner-state-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    if: github.repository == 'imanpr33trai/pizzabi-rdp' && github.ref == 'refs/heads/Singh'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GHCR_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp-state
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: Singh
+
+      - name: Validate restore configuration
+        env:
+          AGE_IDENTITY: ${{ secrets.PIZZABI_STATE_AGE_IDENTITY }}
+          SNAPSHOT_TAG: ${{ inputs.snapshot_tag }}
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$SNAPSHOT_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::snapshot_tag is not a valid OCI image tag."
+            exit 1
+          fi
+          if [ -z "$AGE_IDENTITY" ]; then
+            echo "::error::Set the Actions secret PIZZABI_STATE_AGE_IDENTITY before exporting a state snapshot."
+            exit 1
+          fi
+          AGE_KEY_FILE="$RUNNER_TEMP/pizzabi-state-age-identity.txt"
+          umask 077
+          printf '%s\n' "$AGE_IDENTITY" > "$AGE_KEY_FILE"
+          chmod 600 "$AGE_KEY_FILE"
+          echo "AGE_KEY_FILE=$AGE_KEY_FILE" >> "$GITHUB_ENV"
+
+      - name: Install age
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Log in to GitHub Container Registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          printf '%s' "$REGISTRY_TOKEN" |
+            docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Pull selected encrypted state image
+        env:
+          SNAPSHOT_TAG: ${{ inputs.snapshot_tag }}
+        run: |
+          set -Eeuo pipefail
+          docker pull "$GHCR_IMAGE:$SNAPSHOT_TAG"
+
+      - name: Extract and verify encrypted OCI payload
+        id: state
+        run: |
+          set -Eeuo pipefail
+          STATE_CONTAINER="$(docker create "$GHCR_IMAGE:$SNAPSHOT_TAG")"
+          STATE_DIR="$RUNNER_TEMP/pizzabi-state-image"
+          mkdir -p "$STATE_DIR"
+          trap 'docker rm -f "$STATE_CONTAINER" >/dev/null 2>&1 || true' EXIT
+          docker cp "$STATE_CONTAINER:/state/." "$STATE_DIR/"
+          docker rm "$STATE_CONTAINER" >/dev/null
+          trap - EXIT
+
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-encrypted             --directory "$STATE_DIR"             --runner-id "$(python3 -c 'import json; print(json.load(open(".github/runner-persistence.json"))["runner"]["id"])')"
+
+          python3 - "$STATE_DIR/manifest.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+          print("runner_id=" + str(manifest["runner_id"]))
+          print("source_run_id=" + str(manifest["source_run_id"]))
+          print("source_run_number=" + str(manifest["source_run_number"]))
+          print("source_run_attempt=" + str(manifest["source_run_attempt"]))
+          print("source_artifact_name=" + str(manifest["source_artifact_name"]))
+          print("source_sha=" + str(manifest["source_sha"]))
+          PY
+
+          echo "Encrypted OCI payload and ciphertext hashes validated."
+
+      - name: Decrypt state archives
+        env:
+          RUNNER_ID: ${{ steps.state.outputs.runner_id }}
+        run: |
+          set -Eeuo pipefail
+          STATE_DIR="$RUNNER_TEMP/pizzabi-state-image"
+          EXPORT_DIR="$RUNNER_TEMP/pizzabi-state-export"
+          mkdir -p "$EXPORT_DIR"
+
+          python3 - "$STATE_DIR/manifest.json" > "$RUNNER_TEMP/state-files.tsv" <<'PY'
+          import json
+          import sys
+
+          manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+          for entry in manifest["files"]:
+              print(entry["source_name"] + "\t" + entry["encrypted_name"])
+          PY
+
+          while IFS=$'\t' read -r source_name encrypted_name; do
+            [ -n "$source_name" ] || continue
+            age --decrypt               --identity "$AGE_KEY_FILE"               --output "$EXPORT_DIR/$source_name"               "$STATE_DIR/payload/$encrypted_name"
+          done < "$RUNNER_TEMP/state-files.tsv"
+
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source             --directory "$EXPORT_DIR"             --runner-id "$RUNNER_ID"             --run-id "${{ steps.state.outputs.source_run_id }}"             --artifact-name "${{ steps.state.outputs.source_artifact_name }}"
+
+          rm -f "$AGE_KEY_FILE"
+          echo "AGE_KEY_FILE=" >> "$GITHUB_ENV"
+
+      - name: Export verified state as a short-lived artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pizzabi-state-export-${{ steps.state.outputs.runner_id }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/pizzabi-state-export/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Write export summary
+        env:
+          RUNNER_ID: ${{ steps.state.outputs.runner_id }}
+          SOURCE_RUN_ID: ${{ steps.state.outputs.source_run_id }}
+          SOURCE_RUN_NUMBER: ${{ steps.state.outputs.source_run_number }}
+          SNAPSHOT_TAG: ${{ inputs.snapshot_tag }}
+        run: |
+          {
+            echo "## Pizzabi runner state export"
+            echo
+            printf -- '- Runner: `%s`\n' "$RUNNER_ID"
+            printf -- '- State image: `%s:%s`\n' "$GHCR_IMAGE" "$SNAPSHOT_TAG"
+            printf -- '- Original runner run: [#%s](https://github.com/$GITHUB_REPOSITORY/actions/runs/%s)\n' "$SOURCE_RUN_NUMBER" "$SOURCE_RUN_ID"
+            echo "- Export artifact: pizzabi-state-export-$RUNNER_ID-$GITHUB_RUN_ID"
+            echo "- Artifact retention: 1 day (contains decrypted credentials and agent state)"
+            echo
+            echo "Download this artifact only to a trusted machine. Keep it private and delete local copies when no longer needed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary decryption material
+        if: always()
+        run: |
+          if [ -n "${AGE_KEY_FILE:-}" ]; then
+            rm -f "$AGE_KEY_FILE"
+          fi
