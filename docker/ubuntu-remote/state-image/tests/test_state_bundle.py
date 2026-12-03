@@ -130,9 +130,8 @@ class ValidateArchivesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             archive = directory / "codex-data.tar.gz"
-            self.make_archive(directory, [
-                self.symlink("app-server-daemon/other-link", "/etc/passwd")
-            ])
+            with tarfile.open(archive, "w:gz") as handle:
+                handle.addfile(self.symlink("app-server-daemon/other-link", "/etc/passwd"))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             (directory / "checksums.sha256").write_text(
                 f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
