@@ -138,11 +138,35 @@ jobs:
             [herdr-worktrees.tar.gz]="$STAGE_DIR/herdr-worktrees"
             [cargo-home.tar.gz]="$STAGE_DIR/cargo"
           )
-          for archive in "${!ARCHIVE_TARGETS[@]}"; do
-            target="${ARCHIVE_TARGETS[$archive]}"
-            mkdir -p "$target"
-            tar --extract --gzip --file "$DECRYPT_DIR/$archive" --directory "$target" --no-same-owner --no-same-permissions
-          done
+          export DECRYPT_DIR STAGE_DIR
+          python3 - <<'PY'
+          import os
+          import tarfile
+          from pathlib import Path
+
+          source = Path(os.environ["DECRYPT_DIR"])
+          stage = Path(os.environ["STAGE_DIR"])
+          targets = {
+              "workspace.tar.gz": "workspace",
+              "projects.tar.gz": "projects",
+              "omx-home-data.tar.gz": "omx",
+              "omx-runs-data.tar.gz": "omx-runs",
+              "opencode-data.tar.gz": "opencode-data",
+              "opencode-config.tar.gz": "opencode-config",
+              "claude-data.tar.gz": "claude",
+              "claude-json.tar.gz": "claude-json",
+              "codex-data.tar.gz": "codex",
+              "shell-state.tar.gz": "shell-state",
+              "herdr-config.tar.gz": "herdr-config",
+              "herdr-worktrees.tar.gz": "herdr-worktrees",
+              "cargo-home.tar.gz": "cargo",
+          }
+          for archive, directory in targets.items():
+              destination = stage / directory
+              destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+              with tarfile.open(source / archive, "r:gz") as bundle:
+                  bundle.extractall(path=destination, filter="data")
+          PY
 
           # Host directories are writable by the container's remote UID (1000).
           mkdir -p "$RUNNER_TEMP/pizzabi-live-state"
