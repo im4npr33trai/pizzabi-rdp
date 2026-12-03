@@ -983,9 +983,9 @@ if [[ $- == *i* ]]; then
   export HISTSIZE=100000
   export HISTFILESIZE=200000
   shopt -s histappend
-  case ";\${PROMPT_COMMAND:-};" in
+  case ";${PROMPT_COMMAND:-};" in
     *";history -a;"*) ;;
-    *) PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
+    *) PROMPT_COMMAND="history -a${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
   esac
 fi
 PIZZABI_BASH_HISTORY
@@ -1269,6 +1269,111 @@ PIZZABI_BASH_HISTORY
             echo "Download.sh not found; core development environment is already installed by this workflow."
           fi
 
+      - name: Start Agent Proxy Services
+        run: |
+          set -euo pipefail
+
+          docker exec -i -u remote linux-remote bash -s <<'START_AGENT_PROXIES'
+          set -Eeuo pipefail
+
+          command -v node >/dev/null 2>&1 || {
+            echo "Node.js is not installed; cannot start the Codex NVIDIA proxy."
+            exit 1
+          }
+          test -f /workspace/rproxy.sh || {
+            echo "Missing required proxy script: /workspace/rproxy.sh"
+            exit 1
+          }
+          test -f /workspace/codex-nvidia-proxy/responses_proxy.cjs || {
+            echo "Missing required proxy entry point: /workspace/codex-nvidia-proxy/responses_proxy.cjs"
+            exit 1
+          }
+
+          LOG_DIR="$HOME/.local/state/pizzabi-proxies"
+          PID_DIR="$HOME/.local/run/pizzabi-proxies"
+          mkdir -p "$LOG_DIR" "$PID_DIR"
+          chmod 700 "$LOG_DIR" "$PID_DIR"
+
+          start_proxy() {
+            local name="$1"
+            local expected_cmd="$2"
+            local pidfile="$PID_DIR/$name.pid"
+            local logfile="$LOG_DIR/$name.log"
+            local pid=""
+            local cmdline=""
+
+            if [ -s "$pidfile" ]; then
+              pid="$(cat "$pidfile")"
+              if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+                cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+                if [[ "$cmdline" == *"$expected_cmd"* ]]; then
+                  echo "$name is already running (PID $pid)."
+                  return 0
+                fi
+              fi
+            fi
+
+            rm -f "$pidfile"
+            echo "Starting $name..."
+            case "$name" in
+              rproxy)
+                cd /workspace
+                nohup bash /workspace/rproxy.sh >> "$logfile" 2>&1 < /dev/null &
+                ;;
+              codex-nvidia-proxy)
+                cd /workspace/codex-nvidia-proxy
+                nohup node /workspace/codex-nvidia-proxy/responses_proxy.cjs >> "$logfile" 2>&1 < /dev/null &
+                ;;
+              *)
+                echo "Unknown proxy name: $name"
+                return 1
+                ;;
+            esac
+
+            pid="$!"
+            printf '%s\n' "$pid" > "$pidfile"
+            sleep 3
+
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "$name exited during startup. Recent log output:"
+              tail -60 "$logfile" 2>/dev/null || true
+              return 1
+            fi
+
+            cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+            if [[ "$cmdline" != *"$expected_cmd"* ]]; then
+              echo "$name PID $pid does not match expected command: $cmdline"
+              tail -60 "$logfile" 2>/dev/null || true
+              return 1
+            fi
+
+            echo "$name started successfully (PID $pid). Log: $logfile"
+          }
+
+          start_proxy rproxy "/workspace/rproxy.sh"
+          start_proxy codex-nvidia-proxy "/workspace/codex-nvidia-proxy/responses_proxy.cjs"
+          echo "Both agent proxy services are running."
+          START_AGENT_PROXIES
+
+      - name: Verify Agent Proxy Services
+        run: |
+          set -euo pipefail
+          docker exec -u remote linux-remote bash -lc '
+            set -euo pipefail
+            for service in rproxy codex-nvidia-proxy; do
+              pidfile="$HOME/.local/run/pizzabi-proxies/$service.pid"
+              test -s "$pidfile" || {
+                echo "Missing PID file for $service."
+                exit 1
+              }
+              pid="$(cat "$pidfile")"
+              kill -0 "$pid"
+              printf "%s: " "$service"
+              tr "\0" " " < "/proc/$pid/cmdline"
+              echo
+            done
+          '
+
       - name: Verify Development Environment and SSH
         run: |
           set -euo pipefail
@@ -1331,6 +1436,8 @@ PIZZABI_BASH_HISTORY
           echo "SSH Port:     2222"
           echo "Username:     remote"
           echo "Workspace:    /workspace"
+          echo "Agent proxies: rproxy.sh + codex-nvidia-proxy (auto-started)"
+          echo "Bash state:    .bashrc + .bash_history (persisted)"
           echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
           echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
