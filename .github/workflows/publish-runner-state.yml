@@ -58,6 +58,9 @@ jobs:
         with:
           ref: Singh
 
+      - name: Run state bundle validation regression tests
+        run: python3 -m unittest discover -s docker/ubuntu-remote/state-image/tests -p 'test_*.py'
+
       - name: Resolve and validate source runner run
         id: source
         env:
