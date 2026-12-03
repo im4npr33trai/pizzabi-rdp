@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import tarfile
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from state_bundle import validate_archives
+from state_bundle import sanitize_codex_runtime_socket, validate_archives
 
 
 class ValidateArchivesTests(unittest.TestCase):
@@ -95,6 +96,50 @@ class ValidateArchivesTests(unittest.TestCase):
             member.size = 0
             self.make_archive(directory, [member])
             with self.assertRaisesRegex(ValueError, "Unsafe path"):
+                validate_archives(directory)
+
+
+    def test_sanitizes_only_known_ephemeral_codex_daemon_socket(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            archive = directory / "codex-data.tar.gz"
+            with tarfile.open(archive, "w:gz") as handle:
+                handle.addfile(self.symlink(
+                    "./app-server-daemon/daemon-updater.sock",
+                    "/tmp/codex-daemon-1001/" + "a" * 64,
+                ))
+                regular = tarfile.TarInfo("keep-me.txt")
+                regular.size = 4
+                import io
+                handle.addfile(regular, io.BytesIO(b"keep"))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (directory / "checksums.sha256").write_text(
+                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+            )
+
+            sanitize_codex_runtime_socket(directory)
+
+            with tarfile.open(archive, "r:gz") as handle:
+                names = handle.getnames()
+            self.assertEqual(names, ["keep-me.txt"])
+            updated_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertIn(updated_digest, (directory / "checksums.sha256").read_text())
+            validate_archives(directory)
+
+    def test_does_not_remove_unrelated_absolute_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            archive = directory / "codex-data.tar.gz"
+            self.make_archive(directory, [
+                self.symlink("app-server-daemon/other-link", "/etc/passwd")
+            ])
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (directory / "checksums.sha256").write_text(
+                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+            )
+
+            sanitize_codex_runtime_socket(directory)
+            with self.assertRaisesRegex(ValueError, "Unsafe link"):
                 validate_archives(directory)
 
 
