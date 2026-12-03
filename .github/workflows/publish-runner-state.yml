@@ -320,12 +320,13 @@ jobs:
           IMMUTABLE_TAG: ${{ steps.bundle.outputs.immutable_tag }}
           RUNNER_ID: ${{ steps.source.outputs.runner_id }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_REPOSITORY: ${{ steps.source.outputs.source_repository }}
         run: |
           {
             echo "## Pizzabi encrypted runner state"
             echo
             printf -- '- Runner: `%s`\n' "$RUNNER_ID"
-            printf -- '- Source run: [%s](https://github.com/$GITHUB_REPOSITORY/actions/runs/%s)\n' "$SOURCE_RUN_ID" "$SOURCE_RUN_ID"
+            printf -- '- Source run: https://github.com/%s/actions/runs/%s\n' "$SOURCE_REPOSITORY" "$SOURCE_RUN_ID"
             printf -- '- Immutable image: `%s:%s`\n' "$GHCR_IMAGE" "$IMMUTABLE_TAG"
             printf -- '- Latest pointer: `%s:latest`\n' "$GHCR_IMAGE"
             echo "- Payload: 13 state archives plus source manifest and checksums"
