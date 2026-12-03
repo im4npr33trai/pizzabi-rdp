@@ -108,6 +108,10 @@ class ValidateArchivesTests(unittest.TestCase):
                     "./app-server-daemon/daemon-updater.sock",
                     "/tmp/codex-daemon-1001/" + "a" * 64,
                 ))
+                handle.addfile(self.symlink(
+                    "./app-server-control/app-server-control.sock",
+                    "/tmp/codex-daemon-1001/" + "b" * 64,
+                ))
                 regular = tarfile.TarInfo("keep-me.txt")
                 regular.size = 4
                 import io
