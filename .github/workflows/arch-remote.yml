@@ -893,6 +893,7 @@ jobs:
             clang lldb vim nano tmux htop btop ripgrep fd-find bat tree fzf \
             zsh fish neovim jq procps iproute2 iputils-ping netcat-openbsd \
             python3 python3-pip python3-venv \
+            kitty-terminfo ncurses-term \
             openjdk-21-jdk pigz \
             docker.io docker-compose-v2 \
             qemu-kvm cpu-checker libvirt-daemon-system libvirt-clients bridge-utils
@@ -1023,6 +1024,11 @@ jobs:
           SSHD_CONFIG
 
           sshd -t
+          if ! infocmp xterm-kitty >/dev/null 2>&1; then
+            echo "xterm-kitty terminfo is missing after package installation."
+            exit 1
+          fi
+          echo "Verified xterm-kitty terminfo is available to tmux and OMX."
           docker --version
           docker compose version
           java -version
