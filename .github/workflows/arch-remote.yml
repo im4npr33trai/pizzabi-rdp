@@ -1171,6 +1171,7 @@ jobs:
               lines.insert(0, "onboarding = false")
 
           ensure_key("session", "resume_agents_on_restore", "true")
+          ensure_key("experimental", "pane_history", "true")
           ensure_key("worktrees", "directory", '"/home/remote/.herdr/worktrees"')
           path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
           PY
@@ -1276,8 +1277,8 @@ jobs:
           echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
           echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
-          echo "Codex data/config: /home/remote/.codex (persisted, including config.toml and sessions)"
-          echo "Claude config: /home/remote/.claude (credentials excluded from artifact)"
+          echo "Codex data/config: /home/remote/.codex (full data/session/auth snapshot)"
+          echo "Claude config: /home/remote/.claude (full data/session/auth snapshot)"
           echo "Claude global config: /home/remote/.claude.json (separate private snapshot)"
           echo "Herdr config:  /home/remote/.config/herdr (persisted)"
           echo "Cargo tools:   /home/remote/.cargo/bin (persisted)"
@@ -1369,9 +1370,8 @@ jobs:
           cleanup_project_outputs /home/remote/Projects
           cleanup_project_outputs /home/remote/.herdr/worktrees
 
-          # Preserve installed Cargo tools; drop regenerable registry/source caches.
-          rm -rf /cargo-home/registry /cargo-home/git
-
+          # Preserve the complete Cargo home, including registry and Git caches.
+          # Workspace-only cleanup is handled above.
           for root in /workspace /home/remote/Projects /home/remote/.herdr/worktrees; do
             [ -d "$root" ] || continue
             LEFTOVER_BUILDS="$(find "$root" -mindepth 1 -type d -name .git -prune -o \
@@ -1419,8 +1419,6 @@ jobs:
             cleanup_project_outputs "$RUNNER_TEMP/remote-workspace"
             cleanup_project_outputs "$RUNNER_TEMP/remote-projects"
             cleanup_project_outputs "$RUNNER_TEMP/remote-herdr-worktrees"
-            sudo rm -rf "$RUNNER_TEMP/remote-cargo-home/registry" \
-              "$RUNNER_TEMP/remote-cargo-home/git" || true
             sudo chown -R "$HOST_UID:$HOST_GID" \
               "$RUNNER_TEMP/remote-workspace" \
               "$RUNNER_TEMP/remote-projects" \
@@ -1502,10 +1500,7 @@ jobs:
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
           snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
 
-          snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data" \
-            --exclude='./.credentials.json' \
-            --exclude='.credentials.json' \
-            --exclude='*/.credentials.json'
+          snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
 
           # ~/.claude.json stores Claude account state, personal MCP configuration,
           # and project trust. Keep it separate from ~/.claude and restrict its mode.
@@ -1521,17 +1516,11 @@ jobs:
           if [ -f "$RUNNER_TEMP/remote-codex-data/auth.json" ]; then
             chmod 600 "$RUNNER_TEMP/remote-codex-data/auth.json"
           fi
-          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data" \
-            --exclude='./auth.json' \
-            --exclude='auth.json' \
-            --exclude='*/auth.json'
+          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
 
           snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
 
-          snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home" \
-            --exclude='./credentials.toml' \
-            --exclude='credentials.toml' \
-            --exclude='*/credentials.toml'
+          snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
 
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
