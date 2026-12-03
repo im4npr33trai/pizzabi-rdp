@@ -137,7 +137,7 @@ class ValidateArchivesTests(unittest.TestCase):
                 ))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             (directory / "checksums.sha256").write_text(
-                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+                f"{digest}  codex-data.tar.gz\n", encoding="utf-8"
             )
 
             sanitize_codex_runtime_socket(directory)
@@ -148,6 +148,9 @@ class ValidateArchivesTests(unittest.TestCase):
                 member.linkname,
                 "releases/0.173.0-x86_64-unknown-linux-musl",
             )
+            updated_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            checksum_lines = (directory / "checksums.sha256").read_text().splitlines()
+            self.assertIn(f"{updated_digest}  codex-data.tar.gz", checksum_lines)
             validate_archives(directory)
 
     def test_rejects_absolute_codex_symlink_outside_codex_home(self) -> None:
@@ -158,7 +161,7 @@ class ValidateArchivesTests(unittest.TestCase):
                 handle.addfile(self.symlink("packages/escape", "/etc/passwd"))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             (directory / "checksums.sha256").write_text(
-                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+                f"{digest}  codex-data.tar.gz\n", encoding="utf-8"
             )
 
             with self.assertRaisesRegex(ValueError, "outside CODEX_HOME"):
