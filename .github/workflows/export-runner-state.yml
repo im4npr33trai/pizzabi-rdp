@@ -150,7 +150,7 @@ jobs:
             echo
             printf -- '- Runner: `%s`\n' "$RUNNER_ID"
             printf -- '- State image: `%s:%s`\n' "$GHCR_IMAGE" "$SNAPSHOT_TAG"
-            printf -- '- Original runner run: [#%s](https://github.com/$GITHUB_REPOSITORY/actions/runs/%s)\n' "$SOURCE_RUN_NUMBER" "$SOURCE_RUN_ID"
+            printf -- '- Original runner run: https://github.com/%s/actions/runs/%s (run #%s)\n' "$GITHUB_REPOSITORY" "$SOURCE_RUN_ID" "$SOURCE_RUN_NUMBER"
             echo "- Export artifact: pizzabi-state-export-$RUNNER_ID-$GITHUB_RUN_ID"
             echo "- Artifact retention: 1 day (contains decrypted credentials and agent state)"
             echo
