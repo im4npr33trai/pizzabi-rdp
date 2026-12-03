@@ -1553,48 +1553,99 @@ jobs:
               > checksums.sha256
           )
 
-          echo "::group::Agent session persistence audit"
-          mkdir -p "$RUNNER_TEMP/remote-codex-data/sessions" "$RUNNER_TEMP/remote-codex-data/archived_sessions"
-          mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
-          CODEX_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/sessions" -type f \
-            \( -name "rollout-*.jsonl" -o -name "rollout-*.jsonl.zst" \) 2>/dev/null | wc -l | tr -d " ")"
-          CODEX_ARCHIVED_SESSION_COUNT="$(find "$RUNNER_TEMP/remote-codex-data/archived_sessions" -type f \
-            \( -name "*.jsonl" -o -name "*.jsonl.zst" \) 2>/dev/null | wc -l | tr -d " ")"
-          OMX_PROJECT_ROOTS=("$RUNNER_TEMP/remote-workspace" "$RUNNER_TEMP/remote-projects" "$RUNNER_TEMP/remote-herdr-worktrees")
-          OMX_ROOT_COUNT=0
-          OMX_STATE_FILE_COUNT=0
-          for root in "${OMX_PROJECT_ROOTS[@]}"; do
-            [ -d "$root" ] || continue
-            while IFS= read -r -d "" omx_dir; do
-              OMX_ROOT_COUNT=$((OMX_ROOT_COUNT + 1))
-              files="$(find "$omx_dir" -type f 2>/dev/null | wc -l | tr -d " ")"
-              OMX_STATE_FILE_COUNT=$((OMX_STATE_FILE_COUNT + files))
-              echo "OMX project state: ${omx_dir#"$RUNNER_TEMP/"} ($files files)"
-            done < <(find "$root" -type d -name .omx -prune -print0)
-          done
-          echo "Codex active rollout files: $CODEX_SESSION_COUNT"
-          echo "Codex archived session files: $CODEX_ARCHIVED_SESSION_COUNT"
-          echo "OMX project state roots: $OMX_ROOT_COUNT"
-          echo "OMX project state files: $OMX_STATE_FILE_COUNT"
-          OMX_HOME_STATE_FILES="$(find "$RUNNER_TEMP/remote-omx-home-data" -type f 2>/dev/null | wc -l | tr -d " ")"
-          echo "Home-level OMX_ROOT files: $OMX_HOME_STATE_FILES"
-          echo "Archive contents containing OMX state:"
-          OMX_ARCHIVE_ENTRIES=0
-          for archive in workspace projects herdr-worktrees; do
-            count="$(tar -tzf "$RUNNER_TEMP/$archive.tar.gz" | grep -Ec "(^|/)\\.omx/" || true)"
-            OMX_ARCHIVE_ENTRIES=$((OMX_ARCHIVE_ENTRIES + count))
-            echo "$archive.tar.gz: $count OMX entries"
-          done
-          codex_rollout_entries="$(tar -tzf "$RUNNER_TEMP/codex-data.tar.gz" | grep -Ec "(^|/)sessions/.+rollout-.*\\.jsonl(\\.zst)?$" || true)"
-          echo "codex-data.tar.gz: $codex_rollout_entries Codex rollout entries"
-          if (( CODEX_SESSION_COUNT > 0 && codex_rollout_entries == 0 )); then
-            echo "::error::Codex session files exist but are missing from codex-data.tar.gz."
-            exit 1
-          fi
-          if (( OMX_ROOT_COUNT > 0 && OMX_ARCHIVE_ENTRIES == 0 )); then
-            echo "::error::OMX project state exists but no .omx entries were found in the project archives."
-            exit 1
-          fi
+          echo "::group::Complete persistence archive audit"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          root = Path(sys.argv[1])
+          archive_pairs = [
+              ("OpenCode data", root / "remote-opencode-data", root / "opencode-data.tar.gz"),
+              ("OpenCode config", root / "remote-opencode-config", root / "opencode-config.tar.gz"),
+              ("Claude data", root / "remote-claude-data", root / "claude-data.tar.gz"),
+              ("Claude global config", root / "remote-claude-json", root / "claude-json.tar.gz"),
+              ("Codex data", root / "remote-codex-data", root / "codex-data.tar.gz"),
+              ("OMX home data", root / "remote-omx-home-data", root / "omx-home-data.tar.gz"),
+              ("Herdr config and session state", root / "remote-herdr-config", root / "herdr-config.tar.gz"),
+              ("Cargo home", root / "remote-cargo-home", root / "cargo-home.tar.gz"),
+          ]
+
+          def source_entries(directory):
+              return {
+                  item.relative_to(directory).as_posix()
+                  for item in directory.rglob("*")
+                  if item.is_file() or item.is_symlink()
+              }
+
+          def archive_entries(archive):
+              entries = set()
+              with tarfile.open(archive, "r:gz") as handle:
+                  for member in handle.getmembers():
+                      if not (member.isfile() or member.issym() or member.islnk()):
+                          continue
+                      name = member.name
+                      while name.startswith("./"):
+                          name = name[2:]
+                      entries.add(name)
+              return entries
+
+          for label, source, archive in archive_pairs:
+              if not source.is_dir():
+                  raise SystemExit(f"{label} source directory is missing: {source}")
+              if not archive.is_file():
+                  raise SystemExit(f"{label} archive is missing: {archive}")
+              missing = source_entries(source) - archive_entries(archive)
+              if missing:
+                  preview = ", ".join(sorted(missing)[:10])
+                  raise SystemExit(
+                      f"{label} archive omitted {len(missing)} source entries: {preview}"
+                  )
+              print(f"{label}: all {len(source_entries(source))} files/symlinks are archived.")
+
+          def matching_files(directory, patterns):
+              if not directory.is_dir():
+                  return []
+              found = set()
+              for pattern in patterns:
+                  found.update(directory.rglob(pattern))
+              return sorted(path for path in found if path.is_file())
+
+          claude_sessions = matching_files(
+              root / "remote-claude-data" / "projects", ["*.jsonl"]
+          )
+          codex_sessions = matching_files(
+              root / "remote-codex-data" / "sessions",
+              ["rollout-*.jsonl", "rollout-*.jsonl.zst"],
+          )
+          codex_archived_sessions = matching_files(
+              root / "remote-codex-data" / "archived_sessions",
+              ["*.jsonl", "*.jsonl.zst"],
+          )
+          opencode_storage = root / "remote-opencode-data" / "storage"
+          opencode_files = (
+              sum(1 for item in opencode_storage.rglob("*") if item.is_file())
+              if opencode_storage.is_dir() else 0
+          )
+          herdr_config = root / "remote-herdr-config"
+          herdr_session_files = [
+              item for item in herdr_config.rglob("*")
+              if item.is_file()
+              and (
+                  item.name in {"session.json", "session-history.json"}
+                  or "session-snapshots" in item.parts
+                  or "session-backups" in item.parts
+              )
+          ]
+
+          print(f"Claude project transcript files: {len(claude_sessions)}")
+          print(f"Codex active rollout files: {len(codex_sessions)}")
+          print(f"Codex archived session files: {len(codex_archived_sessions)}")
+          print(f"OpenCode storage files: {opencode_files}")
+          print(f"Herdr session/layout/history files: {len(herdr_session_files)}")
+          print("Agent/config/Cargo archives have no file exclusions.")
+          PY
+          echo "Workspace-only exclusions are applied to workspace, Projects, and Herdr worktrees."
           echo "::endgroup::"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
