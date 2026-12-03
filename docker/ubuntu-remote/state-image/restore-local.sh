@@ -51,21 +51,14 @@ if [ ! -r "$IDENTITY_FILE" ]; then
   exit 1
 fi
 
-if [ -L "$OUTPUT_DIR" ]; then
-  echo "Refusing to write through a symbolic-link output directory." >&2
-  exit 1
-fi
-
-if [ -d "$OUTPUT_DIR" ] && [ -n "$(find "$OUTPUT_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
-  echo "Output directory is not empty: $OUTPUT_DIR" >&2
-  echo "Choose a new directory or move its contents first." >&2
+if [ -e "$OUTPUT_DIR" ] || [ -L "$OUTPUT_DIR" ]; then
+  echo "Refusing to overwrite an existing output path: $OUTPUT_DIR" >&2
+  echo "Choose a new, unused output directory." >&2
   exit 1
 fi
 
 umask 077
-mkdir -p -- "$OUTPUT_DIR"
-chmod 700 "$OUTPUT_DIR"
-OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 VALIDATOR="$SCRIPT_DIR/state_bundle.py"
@@ -76,6 +69,8 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 CONTAINER_ID=""
+OUTPUT_DIR_CREATED=false
+SUCCESS=false
 export DOCKER_CONFIG="$TMP_DIR/docker-config"
 
 cleanup() {
@@ -83,11 +78,18 @@ cleanup() {
     docker rm "$CONTAINER_ID" >/dev/null 2>&1 || true
   fi
   docker logout ghcr.io >/dev/null 2>&1 || true
+  if [ "$OUTPUT_DIR_CREATED" = true ] && [ "$SUCCESS" != true ]; then
+    rm -rf -- "$OUTPUT_DIR"
+  fi
   rm -rf -- "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$DOCKER_CONFIG"
+mkdir -p -- "$OUTPUT_DIR"
+OUTPUT_DIR_CREATED=true
+chmod 700 "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 STATE_DIR="$TMP_DIR/state"
 mkdir -p "$STATE_DIR"
 
@@ -176,3 +178,5 @@ directory. Inspect the archives and manifest before restoring them to any
 live environment. Keep this directory private: it contains agent credentials,
 workspace files, histories, and configuration.
 SUMMARY
+
+SUCCESS=true
