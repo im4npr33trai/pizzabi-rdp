@@ -74,12 +74,6 @@ def validate_archives(directory: Path) -> None:
                         raise ValueError(
                             f"Unsafe link in {archive.name}: {member.name!r} -> {link_text!r}"
                         ) from error
-                    if not resolved_target:
-                        # A link to the archive root is contained, but is not
-                        # useful for file restoration and complicates extraction.
-                        raise ValueError(
-                            f"Unsupported link to archive root in {archive.name}: {member.name!r}"
-                        )
 
 
 def verify_source(directory: Path, runner_id: str, run_id: str, artifact_name: str) -> None:
