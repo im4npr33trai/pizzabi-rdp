@@ -293,6 +293,7 @@ jobs:
           make_archive cargo-home "$STATE/cargo"
 
           ARTIFACT_NAME="linux-remote-workspace-$RUNNER_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export ARTIFACT_NAME
           cat > "$OUT/snapshot-manifest.json" <<EOF
           {
             "artifact_name": "$ARTIFACT_NAME",
