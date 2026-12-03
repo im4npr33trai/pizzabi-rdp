@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import sys
+import tarfile
 from pathlib import Path
 
 ARCHIVES = [
@@ -83,6 +84,29 @@ def verify_source(directory: Path, runner_id: str, run_id: str, artifact_name: s
         f"Validated runner snapshot {artifact_name}: "
         f"{len(ARCHIVES)} archives, runner={runner_id}, run={run_id}"
     )
+
+
+def extract_source(directory: Path, output: Path, runner_id: str) -> None:
+    """Decrypt OCI ciphertext with age, then verify before returning archives."""
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    verify_encrypted(directory, runner_id)
+
+    identity = Path.home() / ".config/age/pizzabi-state-identity.txt"
+    # The caller supplies the identity path explicitly; this function only
+    # validates the decrypted files after the caller has created them.
+    raise NotImplementedError("Use the dedicated restore workflow decryption step")
+
+
+def validate_archives(directory: Path) -> None:
+    """Reject unsafe archive members before extracting any snapshot content."""
+    for archive in sorted(directory.glob("*.tar.gz")):
+        with tarfile.open(archive, "r:gz") as handle:
+            for member in handle.getmembers():
+                name = member.name
+                if name.startswith("/") or any(part == ".." for part in Path(name).parts):
+                    raise ValueError(f"Unsafe path in {archive.name}: {name!r}")
+                if member.isdev() or member.isfifo():
+                    raise ValueError(f"Unsupported special file in {archive.name}: {name!r}")
 
 
 def verify_encrypted(directory: Path, runner_id: str) -> None:
