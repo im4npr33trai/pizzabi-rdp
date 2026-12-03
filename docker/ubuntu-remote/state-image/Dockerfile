@@ -7,3 +7,6 @@ LABEL org.opencontainers.image.description="Encrypted, versioned Pizzabi remote 
 LABEL org.opencontainers.image.source="https://github.com/imanpr33trai/pizzabi-rdp"
 
 COPY state/ /state/
+
+# The image is used as an immutable file bundle; restore jobs create it but never start it.
+CMD ["/bin/sh"]
