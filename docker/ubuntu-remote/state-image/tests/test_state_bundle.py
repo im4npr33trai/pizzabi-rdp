@@ -167,20 +167,21 @@ class ValidateArchivesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside CODEX_HOME"):
                 sanitize_codex_runtime_socket(directory)
 
-    def test_does_not_remove_unrelated_absolute_symlink(self) -> None:
+    def test_rejects_external_symlink_without_mutating_original_archive(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             archive = directory / "codex-data.tar.gz"
             with tarfile.open(archive, "w:gz") as handle:
                 handle.addfile(self.symlink("app-server-daemon/other-link", "/etc/passwd"))
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            original_bytes = archive.read_bytes()
+            digest = hashlib.sha256(original_bytes).hexdigest()
             (directory / "checksums.sha256").write_text(
                 f"{digest}  codex-data.tar.gz\n", encoding="utf-8"
             )
 
-            sanitize_codex_runtime_socket(directory)
-            with self.assertRaisesRegex(ValueError, "Unsafe link"):
-                validate_archives(directory)
+            with self.assertRaisesRegex(ValueError, "outside CODEX_HOME"):
+                sanitize_codex_runtime_socket(directory)
+            self.assertEqual(archive.read_bytes(), original_bytes)
 
 
 if __name__ == "__main__":
