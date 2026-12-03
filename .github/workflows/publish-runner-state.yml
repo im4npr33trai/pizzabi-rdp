@@ -174,11 +174,45 @@ jobs:
           github-token: ${{ secrets.SOURCE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
           path: ${{ runner.temp }}/runner-snapshot
 
-      - name: Remove stale Codex daemon socket from snapshot
+      - name: Sanitize Codex runtime-only entries
+        id: sanitize_codex
+        shell: bash
         run: |
           set -Eeuo pipefail
+          SNAPSHOT_DIR="$RUNNER_TEMP/runner-snapshot"
+          echo "Snapshot directory: $SNAPSHOT_DIR"
+          test -s "$SNAPSHOT_DIR/codex-data.tar.gz"
+          echo "Before sanitization, daemon socket entries:"
+          python3 - "$SNAPSHOT_DIR/codex-data.tar.gz" <<'PY'
+          import sys
+          import tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              for member in archive:
+                  name = member.name
+                  while name.startswith("./"):
+                      name = name[2:]
+                  if name == "app-server-daemon/daemon-updater.sock":
+                      print(f"name={member.name!r} type={member.type!r} linkname={member.linkname!r}")
+          PY
           python3 docker/ubuntu-remote/state-image/state_bundle.py sanitize-codex-runtime-socket \
-            --directory "$RUNNER_TEMP/runner-snapshot"
+            --directory "$SNAPSHOT_DIR"
+          echo "After sanitization, verifying daemon socket entry is absent:"
+          python3 - "$SNAPSHOT_DIR/codex-data.tar.gz" <<'PY'
+          import sys
+          import tarfile
+          target = "app-server-daemon/daemon-updater.sock"
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              names = []
+              for member in archive:
+                  name = member.name
+                  while name.startswith("./"):
+                      name = name[2:]
+                  if name == target:
+                      names.append(member.name)
+          if names:
+              raise SystemExit(f"Codex daemon runtime entry remains in archive: {names!r}")
+          print("Codex daemon runtime entry absent.")
+          PY
 
       - name: Verify source snapshot and checksums
         env:
