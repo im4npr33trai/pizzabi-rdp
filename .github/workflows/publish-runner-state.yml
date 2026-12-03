@@ -1,0 +1,310 @@
+name: Publish Encrypted Runner State to GHCR
+
+on:
+  workflow_run:
+    workflows:
+      - Ubuntu Headless Development Runner + Tailscale + SSH
+    types:
+      - completed
+    branches:
+      - Singh
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Completed arch-remote.yml run ID to publish (manual retry)"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  packages: write
+
+concurrency:
+  group: pizzabi-runner-state-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'imanpr33trai/pizzabi-rdp' &&
+      (
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.path == '.github/workflows/arch-remote.yml' &&
+          github.event.workflow_run.head_branch == 'Singh' &&
+          github.event.workflow_run.conclusion == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          github.ref == 'refs/heads/Singh'
+        )
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GHCR_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp-state
+      AGE_RECIPIENT: ${{ vars.PIZZABI_STATE_AGE_RECIPIENT }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: Singh
+
+      - name: Resolve and validate source runner run
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DISPATCH_RUN_ID: ${{ inputs.source_run_id }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            SOURCE_RUN_ID="$EVENT_RUN_ID"
+          else
+            SOURCE_RUN_ID="$DISPATCH_RUN_ID"
+          fi
+
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::source_run_id must be a numeric GitHub Actions run ID."
+            exit 1
+          fi
+
+          RUN_JSON="$RUNNER_TEMP/source-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUN_JSON"
+
+          python3 - "$RUN_JSON" ".github/runner-persistence.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import re
+          import sys
+
+          run = json.load(open(sys.argv[1], encoding="utf-8"))
+          config = json.load(open(sys.argv[2], encoding="utf-8"))
+
+          expected_path = ".github/workflows/arch-remote.yml"
+          if run.get("path") != expected_path:
+              raise SystemExit(f"Refusing source workflow path: {run.get('path')!r}")
+          if run.get("head_branch") != "Singh":
+              raise SystemExit(f"Refusing source branch: {run.get('head_branch')!r}")
+          if run.get("status") != "completed" or run.get("conclusion") != "success":
+              raise SystemExit("Source runner workflow must have completed successfully.")
+          if run.get("event") != "workflow_dispatch":
+              raise SystemExit(f"Unexpected source event: {run.get('event')!r}")
+
+          runner_id = str(config["runner"]["id"])
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
+              raise SystemExit("runner.id is not a valid safe identifier")
+
+          run_id = str(run["id"])
+          attempt = str(run.get("run_attempt", 1))
+          artifact_name = f"linux-remote-workspace-{runner_id}-{run_id}-{attempt}"
+
+          outputs = {
+              "source_run_id": run_id,
+              "source_run_number": str(run["run_number"]),
+              "source_run_attempt": attempt,
+              "source_sha": str(run.get("head_sha", "")),
+              "source_ref": str(run.get("head_branch", "")),
+              "runner_id": runner_id,
+              "artifact_name": artifact_name,
+              "immutable_tag": f"run-{run_id}-attempt-{attempt}",
+          }
+          for key, value in outputs.items():
+              print(f"{key}={value}")
+          PY
+
+          echo "Resolved source run $SOURCE_RUN_ID."
+
+      - name: Check state encryption configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$AGE_RECIPIENT" =~ ^age1[0-9a-z]+$ ]]; then
+            echo "::error::Set the Actions variable PIZZABI_STATE_AGE_RECIPIENT to the public age1... recipient."
+            exit 1
+          fi
+
+      - name: Install age
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Download completed runner snapshot artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.artifact_name }}
+          run-id: ${{ steps.source.outputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/runner-snapshot
+
+      - name: Verify source snapshot and checksums
+        env:
+          RUNNER_ID: ${{ steps.source.outputs.runner_id }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_ARTIFACT_NAME: ${{ steps.source.outputs.artifact_name }}
+        run: |
+          set -Eeuo pipefail
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source             --directory "$RUNNER_TEMP/runner-snapshot"             --runner-id "$RUNNER_ID"             --run-id "$SOURCE_RUN_ID"             --artifact-name "$SOURCE_ARTIFACT_NAME"
+
+      - name: Encrypt snapshot archives for GHCR
+        id: bundle
+        env:
+          RUNNER_ID: ${{ steps.source.outputs.runner_id }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_RUN_NUMBER: ${{ steps.source.outputs.source_run_number }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.source_run_attempt }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          SOURCE_REF: ${{ steps.source.outputs.source_ref }}
+          SOURCE_ARTIFACT_NAME: ${{ steps.source.outputs.artifact_name }}
+          IMMUTABLE_TAG: ${{ steps.source.outputs.immutable_tag }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          CONTEXT_DIR="$RUNNER_TEMP/state-image-context"
+          STATE_DIR="$CONTEXT_DIR/state"
+          PAYLOAD_DIR="$STATE_DIR/payload"
+          mkdir -p "$PAYLOAD_DIR"
+          cp docker/ubuntu-remote/state-image/Dockerfile "$CONTEXT_DIR/Dockerfile"
+
+          FILES=(
+            workspace.tar.gz
+            projects.tar.gz
+            omx-home-data.tar.gz
+            omx-runs-data.tar.gz
+            opencode-data.tar.gz
+            opencode-config.tar.gz
+            claude-data.tar.gz
+            claude-json.tar.gz
+            codex-data.tar.gz
+            shell-state.tar.gz
+            herdr-config.tar.gz
+            herdr-worktrees.tar.gz
+            cargo-home.tar.gz
+            snapshot-manifest.json
+            checksums.sha256
+          )
+
+          for name in "${FILES[@]}"; do
+            age --encrypt --recipient "$AGE_RECIPIENT"               --output "$PAYLOAD_DIR/$name.age"               "$RUNNER_TEMP/runner-snapshot/$name"
+          done
+
+          export STATE_DIR
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          state_dir = Path(os.environ["STATE_DIR"])
+          payload_dir = state_dir / "payload"
+          names = [
+              "workspace.tar.gz",
+              "projects.tar.gz",
+              "omx-home-data.tar.gz",
+              "omx-runs-data.tar.gz",
+              "opencode-data.tar.gz",
+              "opencode-config.tar.gz",
+              "claude-data.tar.gz",
+              "claude-json.tar.gz",
+              "codex-data.tar.gz",
+              "shell-state.tar.gz",
+              "herdr-config.tar.gz",
+              "herdr-worktrees.tar.gz",
+              "cargo-home.tar.gz",
+              "snapshot-manifest.json",
+              "checksums.sha256",
+          ]
+
+          files = []
+          for source_name in names:
+              encrypted_name = source_name + ".age"
+              digest = hashlib.sha256((payload_dir / encrypted_name).read_bytes()).hexdigest()
+              files.append({
+                  "source_name": source_name,
+                  "encrypted_name": encrypted_name,
+                  "sha256": digest,
+              })
+
+          manifest = {
+              "schema_version": 1,
+              "runner_id": os.environ["RUNNER_ID"],
+              "source_run_id": os.environ["SOURCE_RUN_ID"],
+              "source_run_number": os.environ["SOURCE_RUN_NUMBER"],
+              "source_run_attempt": os.environ["SOURCE_RUN_ATTEMPT"],
+              "source_sha": os.environ["SOURCE_SHA"],
+              "source_ref": os.environ["SOURCE_REF"],
+              "source_artifact_name": os.environ["SOURCE_ARTIFACT_NAME"],
+              "created_at": datetime.now(timezone.utc).isoformat(),
+              "encryption": {
+                  "format": "age",
+                  "recipient": os.environ["AGE_RECIPIENT"],
+              },
+              "files": files,
+          }
+          (state_dir / "manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-encrypted             --directory "$STATE_DIR"             --runner-id "$RUNNER_ID"
+
+          {
+            echo "context_dir=$CONTEXT_DIR" >> "$GITHUB_OUTPUT"
+            echo "immutable_tag=$IMMUTABLE_TAG" >> "$GITHUB_OUTPUT"
+          }
+
+      - name: Log in to GitHub Container Registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          printf '%s' "$REGISTRY_TOKEN" |
+            docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build immutable encrypted state image
+        env:
+          CONTEXT_DIR: ${{ steps.bundle.outputs.context_dir }}
+          IMMUTABLE_TAG: ${{ steps.bundle.outputs.immutable_tag }}
+          RUNNER_ID: ${{ steps.source.outputs.runner_id }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: |
+          set -Eeuo pipefail
+          docker build             --label "org.opencontainers.image.title=Pizzabi Encrypted Runner State"             --label "org.opencontainers.image.source=https://github.com/imanpr33trai/pizzabi-rdp"             --label "org.opencontainers.image.revision=$SOURCE_SHA"             --label "io.pizzabi.runner.id=$RUNNER_ID"             --label "io.pizzabi.runner.source-run=$SOURCE_RUN_ID"             --tag "$GHCR_IMAGE:$IMMUTABLE_TAG"             "$CONTEXT_DIR"
+
+      - name: Publish immutable snapshot and latest pointer
+        env:
+          IMMUTABLE_TAG: ${{ steps.bundle.outputs.immutable_tag }}
+        run: |
+          set -Eeuo pipefail
+          docker push "$GHCR_IMAGE:$IMMUTABLE_TAG"
+          # Advance latest only after the immutable snapshot push succeeded.
+          docker tag "$GHCR_IMAGE:$IMMUTABLE_TAG" "$GHCR_IMAGE:latest"
+          docker push "$GHCR_IMAGE:latest"
+
+      - name: Write publication summary
+        env:
+          IMMUTABLE_TAG: ${{ steps.bundle.outputs.immutable_tag }}
+          RUNNER_ID: ${{ steps.source.outputs.runner_id }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+        run: |
+          {
+            echo "## Pizzabi encrypted runner state"
+            echo
+            printf -- '- Runner: `%s`\n' "$RUNNER_ID"
+            printf -- '- Source run: [%s](https://github.com/$GITHUB_REPOSITORY/actions/runs/%s)\n' "$SOURCE_RUN_ID" "$SOURCE_RUN_ID"
+            printf -- '- Immutable image: `%s:%s`\n' "$GHCR_IMAGE" "$IMMUTABLE_TAG"
+            printf -- '- Latest pointer: `%s:latest`\n' "$GHCR_IMAGE"
+            echo "- Payload: 13 state archives plus source manifest and checksums"
+            echo "- Encryption: age (encrypted before the OCI image is built)"
+            echo
+            echo "The existing arch-remote workflow still restores GitHub Artifacts/Google Drive. This GHCR snapshot is a separate encrypted backup until restore is deliberately integrated."
+          } >> "$GITHUB_STEP_SUMMARY"
