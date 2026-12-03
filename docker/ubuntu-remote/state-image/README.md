@@ -1,0 +1,56 @@
+# Encrypted Runner State in GHCR
+
+This is a separate OCI package for **encrypted runner snapshots**. It is not the Ubuntu development image and it is not a live Docker volume.
+
+- Development image: `ghcr.io/imanpr33trai/pizzabi-rdp:ubuntu24.04`
+- State package: `ghcr.io/imanpr33trai/pizzabi-rdp-state`
+
+The publisher copies the already-verified runner artifact into an OCI image only after encrypting every archive with age. The image contains ciphertext, an unencrypted metadata manifest, and ciphertext hashes. It never contains the age private identity.
+
+## One-time encryption setup
+
+Generate the age identity on a trusted local machine:
+
+```bash
+mkdir -p ~/.config/age
+chmod 700 ~/.config/age
+age-keygen -o ~/.config/age/pizzabi-state-identity.txt
+chmod 600 ~/.config/age/pizzabi-state-identity.txt
+age-keygen -y ~/.config/age/pizzabi-state-identity.txt
+```
+
+The final command prints the public recipient beginning with `age1`. Configure these in **imanpr33trai/pizzabi-rdp → Settings → Secrets and variables → Actions**:
+
+| Type | Name | Value |
+|---|---|---|
+| Variable | `PIZZABI_STATE_AGE_RECIPIENT` | The public `age1...` recipient |
+| Secret | `PIZZABI_STATE_AGE_IDENTITY` | The complete contents of `pizzabi-state-identity.txt` |
+
+Keep the private identity file offline or in a trusted password manager. Never commit it, upload it as an artifact, or paste it into an issue or workflow log. Losing this identity means the encrypted GHCR snapshots cannot be decrypted.
+
+## Publishing
+
+`.github/workflows/publish-runner-state.yml` runs after a successful `arch-remote.yml` run on `Singh`. It can also be run manually with the source `arch-remote.yml` run ID to republish a previous snapshot.
+
+The workflow:
+1. Resolves the exact source run and runner-specific artifact.
+2. Checks the source artifact name, runner ID, source run ID, complete archive set, and SHA-256 manifest.
+3. Encrypts the 13 tar archives, the snapshot manifest, and the checksum file independently with age.
+4. Validates every ciphertext hash.
+5. Publishes an immutable tag such as `run-123456789-attempt-1`, then advances `latest` only after the immutable push succeeds.
+
+The state image package must remain **Private**. Check the package settings after its first publication. Under the package's **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` read and write access. Do not make this package public: the source archives contain personal workspace data and agent authentication state, even though the GHCR copy is encrypted.
+
+## Exporting / recovering
+
+Run **Actions → Export Runner State from GHCR → Run workflow** on branch `Singh`. Choose `latest` or an immutable `run-...` tag.
+
+The workflow pulls the selected image, checks ciphertext hashes, decrypts the files using `PIZZABI_STATE_AGE_IDENTITY`, and validates the original runner manifest and SHA-256 checksums. It uploads a short-lived artifact named `pizzabi-state-export-...` with **1-day retention**.
+
+That export artifact is plaintext and contains credentials, agent sessions, shell history, workspace and project data. Download it only to a trusted machine, do not share it, and remove local copies when recovery is complete.
+
+## Current rollout boundary
+
+The existing `.github/workflows/arch-remote.yml` has intentionally not been changed. It still restores from its current GitHub Artifact / Google Drive paths and continues uploading its existing artifact. This workflow therefore creates a verified, encrypted GHCR backup alongside the current persistence mechanism; it does not yet make GHCR the runner's automatic restore source.
+
+The manual export workflow provides a recovery path while the GHCR format and package permissions are verified. Automatic restore from GHCR can be integrated into the runner workflow in a later change, after you explicitly approve editing `arch-remote.yml`.
