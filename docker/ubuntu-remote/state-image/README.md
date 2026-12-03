@@ -30,7 +30,15 @@ Keep the private identity file offline or in a trusted password manager. Never c
 
 ## Publishing
 
-`.github/workflows/publish-runner-state.yml` runs after a successful `arch-remote.yml` run on `Singh`. It can also be run manually with the source `arch-remote.yml` run ID to republish a previous snapshot.
+`.github/workflows/publish-runner-state.yml` automatically runs after a successful `arch-remote.yml` run on `Singh` **inside the primary repository**.
+
+When the runner was launched from the fork, the event does not reach the primary repository. In that case, run **Actions → Publish Encrypted Runner State to GHCR → Run workflow** in the primary repository on branch `Singh`, set:
+- `source_repository` to `im4npr33trai/pizzabi-rdp`
+- `source_run_id` to the completed runner workflow run ID
+
+Cross-repository publishing requires a `SOURCE_REPO_TOKEN` secret in the primary repository with read access to Actions artifacts in the fork. A fine-grained token needs Actions: read access to that repository. The workflow only accepts the primary repository or this configured fork as its source.
+
+For a runner run from the primary repository, use `imanpr33trai/pizzabi-rdp` as the source repository. The workflow can also be dispatched manually with the source run ID to republish a previous snapshot.
 
 The workflow:
 1. Resolves the exact source run and runner-specific artifact.
