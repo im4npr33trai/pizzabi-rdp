@@ -126,6 +126,44 @@ class ValidateArchivesTests(unittest.TestCase):
             self.assertIn(updated_digest, (directory / "checksums.sha256").read_text())
             validate_archives(directory)
 
+    def test_rewrites_absolute_symlink_that_points_inside_codex_home(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            archive = directory / "codex-data.tar.gz"
+            with tarfile.open(archive, "w:gz") as handle:
+                handle.addfile(self.symlink(
+                    "./packages/app-server-daemon/current",
+                    "/home/remote/.codex/packages/app-server-daemon/releases/0.173.0-x86_64-unknown-linux-musl",
+                ))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (directory / "checksums.sha256").write_text(
+                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+            )
+
+            sanitize_codex_runtime_socket(directory)
+
+            with tarfile.open(archive, "r:gz") as handle:
+                member = handle.getmember("./packages/app-server-daemon/current")
+            self.assertEqual(
+                member.linkname,
+                "releases/0.173.0-x86_64-unknown-linux-musl",
+            )
+            validate_archives(directory)
+
+    def test_rejects_absolute_codex_symlink_outside_codex_home(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            archive = directory / "codex-data.tar.gz"
+            with tarfile.open(archive, "w:gz") as handle:
+                handle.addfile(self.symlink("packages/escape", "/etc/passwd"))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (directory / "checksums.sha256").write_text(
+                f"{digest}  codex-data.tar.gz\\n", encoding="utf-8"
+            )
+
+            with self.assertRaisesRegex(ValueError, "outside CODEX_HOME"):
+                sanitize_codex_runtime_socket(directory)
+
     def test_does_not_remove_unrelated_absolute_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
