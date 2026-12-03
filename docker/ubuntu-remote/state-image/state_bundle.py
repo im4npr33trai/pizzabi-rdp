@@ -76,6 +76,64 @@ def validate_archives(directory: Path) -> None:
                         ) from error
 
 
+
+def sanitize_codex_runtime_socket(directory: Path) -> None:
+    """Remove the known ephemeral Codex daemon socket symlink from the snapshot.
+
+    This link points into /tmp and is invalid after the source runner exits. Only
+    the exact Codex socket entry and daemon path format are eligible for removal.
+    The original archive checksum is verified before rewriting; the checksum
+    manifest is then updated for the sanitized archive.
+    """
+    import copy
+    import re
+
+    archive = directory / "codex-data.tar.gz"
+    checksum_file = directory / "checksums.sha256"
+    if not archive.is_file() or not checksum_file.is_file():
+        raise ValueError("Codex archive or checksum manifest is missing")
+
+    lines = checksum_file.read_text(encoding="utf-8").splitlines()
+    entries = {}
+    for line in lines:
+        digest, separator, name = line.partition("  ")
+        if separator:
+            entries[name] = digest
+    expected = entries.get("codex-data.tar.gz")
+    if not expected or sha256(archive) != expected:
+        raise ValueError("Original codex-data.tar.gz checksum mismatch before sanitization")
+
+    temp_archive = archive.with_suffix(".tar.gz.sanitizing")
+    removed = 0
+    try:
+        with tarfile.open(archive, "r:gz") as source, tarfile.open(temp_archive, "w:gz") as target:
+            for member in source:
+                if (
+                    member.name.lstrip("./") == "app-server-daemon/daemon-updater.sock"
+                    and member.issym()
+                    and re.fullmatch(r"/tmp/codex-daemon-[0-9]+/[0-9a-f]{64}", member.linkname)
+                ):
+                    removed += 1
+                    continue
+                info = copy.copy(member)
+                data = source.extractfile(member) if member.isfile() else None
+                target.addfile(info, data)
+        if removed:
+            temp_archive.replace(archive)
+            new_digest = sha256(archive)
+            checksum_lines = []
+            for line in lines:
+                digest, separator, name = line.partition("  ")
+                checksum_lines.append(f"{new_digest}  {name}" if separator and name == "codex-data.tar.gz" else line)
+            checksum_file.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+            print(f"Removed {removed} stale Codex daemon socket link(s); updated codex-data.tar.gz checksum.")
+        else:
+            temp_archive.unlink(missing_ok=True)
+            print("No stale Codex daemon socket link found; snapshot unchanged.")
+    finally:
+        temp_archive.unlink(missing_ok=True)
+
+
 def verify_source(directory: Path, runner_id: str, run_id: str, artifact_name: str) -> None:
     missing = [name for name in SOURCE_FILES if not (directory / name).is_file()]
     if missing:
@@ -161,6 +219,8 @@ def main() -> int:
     source.add_argument("--runner-id", required=True)
     source.add_argument("--run-id", required=True)
     source.add_argument("--artifact-name", required=True)
+    sanitize = subparsers.add_parser("sanitize-codex-runtime-socket")
+    sanitize.add_argument("--directory", type=Path, required=True)
     encrypted = subparsers.add_parser("verify-encrypted")
     encrypted.add_argument("--directory", type=Path, required=True)
     encrypted.add_argument("--runner-id", required=True)
@@ -168,6 +228,8 @@ def main() -> int:
     try:
         if args.command == "verify-source":
             verify_source(args.directory, args.runner_id, args.run_id, args.artifact_name)
+        elif args.command == "sanitize-codex-runtime-socket":
+            sanitize_codex_runtime_socket(args.directory)
         else:
             verify_encrypted(args.directory, args.runner_id)
     except (OSError, ValueError, json.JSONDecodeError, tarfile.TarError) as error:
