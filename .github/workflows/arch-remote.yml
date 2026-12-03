@@ -1273,7 +1273,7 @@ PIZZABI_BASH_HISTORY
         run: |
           set -euo pipefail
 
-          docker exec -i -u remote linux-remote bash -s <<'START_AGENT_PROXIES'
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -s <<'START_AGENT_PROXIES'
           set -Eeuo pipefail
 
           command -v node >/dev/null 2>&1 || {
@@ -1358,7 +1358,7 @@ PIZZABI_BASH_HISTORY
       - name: Verify Agent Proxy Services
         run: |
           set -euo pipefail
-          docker exec -u remote linux-remote bash -lc '
+          docker exec -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -lc '
             set -euo pipefail
             for service in rproxy codex-nvidia-proxy; do
               pidfile="$HOME/.local/run/pizzabi-proxies/$service.pid"
