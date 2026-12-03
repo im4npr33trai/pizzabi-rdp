@@ -321,12 +321,23 @@ jobs:
           docker tag "$GHCR_IMAGE:$IMMUTABLE_TAG" "$GHCR_IMAGE:latest"
           docker push "$GHCR_IMAGE:latest"
 
+      - name: Retain the newest four GHCR state versions
+        id: retention
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: pizzabi-rdp-state
+          package-type: container
+          min-versions-to-keep: 4
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Write publication summary
         env:
           IMMUTABLE_TAG: ${{ steps.bundle.outputs.immutable_tag }}
           RUNNER_ID: ${{ steps.source.outputs.runner_id }}
           SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
           SOURCE_REPOSITORY: ${{ steps.source.outputs.source_repository }}
+          RETENTION_OUTCOME: ${{ steps.retention.outcome }}
         run: |
           {
             echo "## Pizzabi encrypted runner state"
@@ -337,6 +348,12 @@ jobs:
             printf -- '- Latest pointer: `%s:latest`\n' "$GHCR_IMAGE"
             echo "- Payload: 13 state archives plus source manifest and checksums"
             echo "- Encryption: age (encrypted before the OCI image is built)"
+            if [ "$RETENTION_OUTCOME" = "success" ]; then
+              echo "- Retention: newest four package versions kept"
+            else
+              echo "::warning::GHCR retention did not run successfully. Grant this repository Admin access under the package's Manage Actions access settings."
+              echo "- Retention: needs package Admin permission"
+            fi
             echo
             echo "The existing arch-remote workflow still restores GitHub Artifacts/Google Drive. This GHCR snapshot is a separate encrypted backup until restore is deliberately integrated."
           } >> "$GITHUB_STEP_SUMMARY"
