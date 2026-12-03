@@ -61,4 +61,6 @@ That export artifact is plaintext and contains credentials, agent sessions, shel
 
 The existing `.github/workflows/arch-remote.yml` has intentionally not been changed. It still restores from its current GitHub Artifact / Google Drive paths and continues uploading its existing artifact. This workflow therefore creates a verified, encrypted GHCR backup alongside the current persistence mechanism; it does not yet make GHCR the runner's automatic restore source.
 
+Until that integration is approved, the existing runner workflow still uploads its original, unencrypted GitHub Actions artifact with its configured 30-day retention. GHCR encryption does not retroactively protect or remove that artifact. Keep the repository and artifact access restricted, and do not delete the artifact while the current runner still depends on it for restore.
+
 The manual export workflow provides a recovery path while the GHCR format and package permissions are verified. Automatic restore from GHCR can be integrated into the runner workflow in a later change, after you explicitly approve editing `arch-remote.yml`.
