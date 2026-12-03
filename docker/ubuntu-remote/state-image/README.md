@@ -49,13 +49,29 @@ The workflow:
 
 The state image package must remain **Private**. Check the package settings after its first publication. Under the package's **Manage Actions access** settings, grant `imanpr33trai/pizzabi-rdp` **Admin** access. The publisher needs write access, the export workflow needs read access, and the retention action needs Admin access to delete older versions. The publisher keeps the newest four package versions; if Admin access is missing, the snapshot still publishes but the retention step reports a warning. Do not make this package public: the source archives contain personal workspace data and agent authentication state, even though the GHCR copy is encrypted.
 
-## Exporting / recovering
+## Verifying / recovering
 
-Run **Actions → Export Runner State from GHCR → Run workflow** on branch `Singh`. Choose `latest` or an immutable `run-...` tag.
+Run **Actions → Verify Encrypted Runner State from GHCR → Run workflow** on branch `Singh`. Choose `latest` or an immutable `run-...` tag.
 
-The workflow pulls the selected image, checks ciphertext hashes, decrypts the files using `PIZZABI_STATE_AGE_IDENTITY`, and validates the original runner manifest and SHA-256 checksums. It uploads a short-lived artifact named `pizzabi-state-export-...` with **1-day retention**.
+The workflow pulls the selected image, verifies the encrypted payload hashes, decrypts the files temporarily on the GitHub-hosted runner, validates the original snapshot manifest and SHA-256 checksums, and then removes the decrypted temporary files. It does **not** upload plaintext state as an Actions artifact.
 
-That export artifact is plaintext and contains credentials, agent sessions, shell history, workspace and project data. Download it only to a trusted machine, do not share it, and remove local copies when recovery is complete.
+For an actual local recovery, use a trusted machine with Docker, age, Python 3, this repository checked out, and the age identity file created above. Create a GitHub token authorized to read this private GHCR package, then run:
+
+```bash
+read -rp "GitHub username: " GHCR_USERNAME
+export GHCR_USERNAME
+read -rsp "GHCR token with read:packages: " GHCR_TOKEN
+echo
+export GHCR_TOKEN
+
+./docker/ubuntu-remote/state-image/restore-local.sh latest ./pizzabi-state-restore
+
+unset GHCR_TOKEN
+```
+
+You can replace `latest` with an immutable tag such as `run-123456789-attempt-1`. The script pulls the encrypted OCI image, verifies its manifest and ciphertext hashes, decrypts all 13 archives plus the source manifest and checksum file into a new mode-700 directory, and verifies the original source checksums. It refuses to overwrite a non-empty output directory.
+
+The recovered files are compressed tar archives; the script does not automatically extract them into your home directory or replace live state. Inspect the manifest and contents before restoring. Keep the resulting directory private: it contains agent credentials, sessions, shell history, workspace files and configuration. Do not upload it to a public repository or artifact.
 
 ## Current rollout boundary
 
