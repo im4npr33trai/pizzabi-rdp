@@ -8,7 +8,7 @@ import hashlib
 import json
 import sys
 import tarfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ARCHIVES = [
     "workspace.tar.gz", "projects.tar.gz", "omx-home-data.tar.gz",
@@ -28,20 +28,58 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _normalized_archive_path(parts: tuple[str, ...], *, base: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Resolve POSIX archive path components without allowing escape above root."""
+    resolved = list(base)
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not resolved:
+                raise ValueError("path resolves outside the archive root")
+            resolved.pop()
+            continue
+        resolved.append(part)
+    return tuple(resolved)
+
+
 def validate_archives(directory: Path) -> None:
-    """Reject traversal, absolute paths and special files before extraction."""
+    """Reject traversal, escaping links and special files before extraction.
+
+    Tar symlink targets are relative to the directory containing the link.
+    Tar hard-link targets are archive-root-relative. A relative target may
+    contain '..' when its normalized destination still remains inside the
+    archive (for example, a link from a deeply nested plugin directory back
+    to a top-level shared directory).
+    """
     for archive in sorted(directory.glob("*.tar.gz")):
         with tarfile.open(archive, "r:gz") as handle:
             for member in handle.getmembers():
-                path = Path(member.name)
-                if path.is_absolute() or ".." in path.parts:
+                member_path = PurePosixPath(member.name)
+                if member_path.is_absolute() or ".." in member_path.parts:
                     raise ValueError(f"Unsafe path in {archive.name}: {member.name!r}")
                 if member.isdev() or member.isfifo():
                     raise ValueError(f"Unsupported special file in {archive.name}: {member.name!r}")
                 if member.issym() or member.islnk():
-                    target = Path(member.linkname)
-                    if target.is_absolute() or ".." in target.parts:
-                        raise ValueError(f"Unsafe link in {archive.name}: {member.name!r}")
+                    link_text = member.linkname
+                    target = PurePosixPath(link_text)
+                    if not link_text or target.is_absolute():
+                        raise ValueError(
+                            f"Unsafe link in {archive.name}: {member.name!r} -> {link_text!r}"
+                        )
+                    base = member_path.parent.parts if member.issym() else ()
+                    try:
+                        resolved_target = _normalized_archive_path(target.parts, base=base)
+                    except ValueError as error:
+                        raise ValueError(
+                            f"Unsafe link in {archive.name}: {member.name!r} -> {link_text!r}"
+                        ) from error
+                    if not resolved_target:
+                        # A link to the archive root is contained, but is not
+                        # useful for file restoration and complicates extraction.
+                        raise ValueError(
+                            f"Unsupported link to archive root in {archive.name}: {member.name!r}"
+                        )
 
 
 def verify_source(directory: Path, runner_id: str, run_id: str, artifact_name: str) -> None:
