@@ -5,7 +5,8 @@ on:
     branches:
       - Singh
     paths:
-      - "docker/ubuntu-remote/**"
+      - "docker/ubuntu-remote/Dockerfile"
+      - "docker/ubuntu-remote/image-check.sh"
       - ".github/workflows/build-ubuntu-remote-image.yml"
   workflow_dispatch:
 
