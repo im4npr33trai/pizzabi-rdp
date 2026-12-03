@@ -38,7 +38,8 @@ jobs:
           github.event_name == 'workflow_run' &&
           github.event.workflow_run.path == '.github/workflows/arch-remote.yml' &&
           github.event.workflow_run.head_branch == 'Singh' &&
-          github.event.workflow_run.conclusion == 'success'
+          github.event.workflow_run.conclusion == 'success' &&
+          vars.PIZZABI_STATE_AGE_RECIPIENT != ''
         ) ||
         (
           github.event_name == 'workflow_dispatch' &&
@@ -61,6 +62,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
           DISPATCH_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           DISPATCH_RUN_ID: ${{ inputs.source_run_id }}
           EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
@@ -85,6 +87,10 @@ jobs:
             imanpr33trai/pizzabi-rdp|im4npr33trai/pizzabi-rdp) ;;
             *) echo "::error::Only the primary Pizzabi repository and its configured fork are allowed."; exit 1 ;;
           esac
+          if [ "$SOURCE_REPOSITORY" != "$GITHUB_REPOSITORY" ] && [ -z "$SOURCE_REPO_TOKEN" ]; then
+            echo "::error::Set SOURCE_REPO_TOKEN in the primary repository to read artifacts from the fork."
+            exit 1
+          fi
 
           if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
             echo "::error::source_run_id must be a numeric GitHub Actions run ID."
