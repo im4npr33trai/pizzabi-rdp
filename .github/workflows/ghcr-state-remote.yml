@@ -1,0 +1,360 @@
+name: GHCR Primary Remote Runner (Experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      state_tag:
+        description: "Encrypted state image tag to restore (latest or immutable run-* tag)"
+        required: true
+        default: latest
+        type: string
+      development_image_tag:
+        description: "Prebuilt Ubuntu development image tag (use an immutable sha-* tag)"
+        required: true
+        default: sha-414e8e8b5ac6
+        type: string
+      session_timeout_minutes:
+        description: "Maximum remote session duration (15-300 minutes)"
+        required: true
+        default: "180"
+        type: string
+      publish_state:
+        description: "Publish a new encrypted GHCR snapshot when the session ends"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: pizzabi-ghcr-primary-runner
+  cancel-in-progress: false
+
+jobs:
+  remote:
+    if: github.repository == 'imanpr33trai/pizzabi-rdp' && github.ref == 'refs/heads/Singh'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      DEV_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp
+      STATE_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp-state
+      RUNNER_ID: pizzabi-remote-01
+      CONTAINER_NAME: pizzabi-ghcr-remote
+      AGE_RECIPIENT: ${{ vars.PIZZABI_STATE_AGE_RECIPIENT }}
+      STATE_TAG: ${{ inputs.state_tag }}
+      DEV_TAG: ${{ inputs.development_image_tag }}
+      SESSION_TIMEOUT: ${{ inputs.session_timeout_minutes }}
+      PUBLISH_STATE: ${{ inputs.publish_state }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: Singh
+
+      - name: Validate inputs and required secrets
+        env:
+          AGE_IDENTITY: ${{ secrets.PIZZABI_STATE_AGE_IDENTITY }}
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$STATE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || { echo "::error::Invalid state_tag"; exit 1; }
+          [[ "$DEV_TAG" =~ ^sha-[a-f0-9]{12,64}$ ]] || { echo "::error::Use an immutable sha-<hex> development image tag"; exit 1; }
+          [[ "$SESSION_TIMEOUT" =~ ^[0-9]+$ ]] && (( SESSION_TIMEOUT >= 15 && SESSION_TIMEOUT <= 300 )) || { echo "::error::session_timeout_minutes must be 15-300"; exit 1; }
+          [[ "$AGE_RECIPIENT" =~ ^age1[0-9a-z]+$ ]] || { echo "::error::Set PIZZABI_STATE_AGE_RECIPIENT Actions variable"; exit 1; }
+          [[ -n "$AGE_IDENTITY" ]] || { echo "::error::Set PIZZABI_STATE_AGE_IDENTITY Actions secret"; exit 1; }
+          [[ "$SSH_PUBLIC_KEY" == ssh-* || "$SSH_PUBLIC_KEY" == ecdsa-* ]] || { echo "::error::SSH_PUBLIC_KEY must contain one OpenSSH public key"; exit 1; }
+          [[ -n "$TS_AUTHKEY" ]] || { echo "::error::Set TS_AUTHKEY Actions secret"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/pizzabi-secrets"
+          chmod 700 "$RUNNER_TEMP/pizzabi-secrets"
+          printf '%s\n' "$AGE_IDENTITY" > "$RUNNER_TEMP/pizzabi-secrets/age-identity"
+          chmod 600 "$RUNNER_TEMP/pizzabi-secrets/age-identity"
+          printf '%s\n' "$SSH_PUBLIC_KEY" > "$RUNNER_TEMP/pizzabi-secrets/authorized_keys"
+          chmod 600 "$RUNNER_TEMP/pizzabi-secrets/authorized_keys"
+          echo "AGE_IDENTITY_FILE=$RUNNER_TEMP/pizzabi-secrets/age-identity" >> "$GITHUB_ENV"
+          echo "SSH_KEYS_DIR=$RUNNER_TEMP/pizzabi-secrets" >> "$GITHUB_ENV"
+
+      - name: Install age
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends age
+
+      - name: Authenticate to GHCR
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Restore and verify encrypted state
+        id: restore
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          STATE_DIR="$RUNNER_TEMP/pizzabi-state-image"
+          DECRYPT_DIR="$RUNNER_TEMP/pizzabi-state-decrypted"
+          STAGE_DIR="$RUNNER_TEMP/pizzabi-state-staging"
+          mkdir -m 700 -p "$STATE_DIR" "$DECRYPT_DIR" "$STAGE_DIR"
+          docker pull "$STATE_IMAGE:$STATE_TAG"
+          state_container="$(docker create "$STATE_IMAGE:$STATE_TAG")"
+          trap 'docker rm -f "$state_container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$state_container:/state/." "$STATE_DIR/"
+          docker rm "$state_container" >/dev/null
+          trap - EXIT
+
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-encrypted --directory "$STATE_DIR" --runner-id "$RUNNER_ID"
+          python3 - "$STATE_DIR/manifest.json" > "$RUNNER_TEMP/state-files.tsv" <<'PY'
+          import json, sys
+          m=json.load(open(sys.argv[1], encoding="utf-8"))
+          for x in m["files"]:
+              print(x["source_name"] + "\t" + x["encrypted_name"])
+          PY
+          while IFS=$'\t' read -r source_name encrypted_name; do
+            [[ -n "$source_name" ]] || continue
+            age --decrypt --identity "$AGE_IDENTITY_FILE" --output "$DECRYPT_DIR/$source_name" "$STATE_DIR/payload/$encrypted_name"
+          done < "$RUNNER_TEMP/state-files.tsv"
+
+          source_run_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_run_id"])' "$STATE_DIR/manifest.json")"
+          source_artifact="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_artifact_name"])' "$STATE_DIR/manifest.json")"
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source --directory "$DECRYPT_DIR" --runner-id "$RUNNER_ID" --run-id "$source_run_id" --artifact-name "$source_artifact"
+
+          # Extract only after the complete encrypted and plaintext snapshot has passed validation.
+          declare -A ARCHIVE_TARGETS=(
+            [workspace.tar.gz]="$STAGE_DIR/workspace"
+            [projects.tar.gz]="$STAGE_DIR/projects"
+            [omx-home-data.tar.gz]="$STAGE_DIR/omx"
+            [omx-runs-data.tar.gz]="$STAGE_DIR/omx-runs"
+            [opencode-data.tar.gz]="$STAGE_DIR/opencode-data"
+            [opencode-config.tar.gz]="$STAGE_DIR/opencode-config"
+            [claude-data.tar.gz]="$STAGE_DIR/claude"
+            [claude-json.tar.gz]="$STAGE_DIR/claude-json"
+            [codex-data.tar.gz]="$STAGE_DIR/codex"
+            [shell-state.tar.gz]="$STAGE_DIR/shell-state"
+            [herdr-config.tar.gz]="$STAGE_DIR/herdr-config"
+            [herdr-worktrees.tar.gz]="$STAGE_DIR/herdr-worktrees"
+            [cargo-home.tar.gz]="$STAGE_DIR/cargo"
+          )
+          for archive in "${!ARCHIVE_TARGETS[@]}"; do
+            target="${ARCHIVE_TARGETS[$archive]}"
+            mkdir -p "$target"
+            tar --extract --gzip --file "$DECRYPT_DIR/$archive" --directory "$target" --no-same-owner --no-same-permissions
+          done
+
+          # Host directories are writable by the container's remote UID (1000).
+          mkdir -p "$RUNNER_TEMP/pizzabi-live-state"
+          declare -A LIVE_TARGETS=(
+            [workspace]="$RUNNER_TEMP/pizzabi-live-state/workspace"
+            [projects]="$RUNNER_TEMP/pizzabi-live-state/projects"
+            [omx]="$RUNNER_TEMP/pizzabi-live-state/omx"
+            [omx-runs]="$RUNNER_TEMP/pizzabi-live-state/omx-runs"
+            [opencode-data]="$RUNNER_TEMP/pizzabi-live-state/opencode-data"
+            [opencode-config]="$RUNNER_TEMP/pizzabi-live-state/opencode-config"
+            [claude]="$RUNNER_TEMP/pizzabi-live-state/claude"
+            [claude-json]="$RUNNER_TEMP/pizzabi-live-state/claude-json"
+            [codex]="$RUNNER_TEMP/pizzabi-live-state/codex"
+            [shell-state]="$RUNNER_TEMP/pizzabi-live-state/shell-state"
+            [herdr-config]="$RUNNER_TEMP/pizzabi-live-state/herdr-config"
+            [herdr-worktrees]="$RUNNER_TEMP/pizzabi-live-state/herdr-worktrees"
+            [cargo]="$RUNNER_TEMP/pizzabi-live-state/cargo"
+          )
+          for name in "${!LIVE_TARGETS[@]}"; do
+            mkdir -p "${LIVE_TARGETS[$name]}"
+            cp -a "$STAGE_DIR/$name/." "${LIVE_TARGETS[$name]}/"
+          done
+          sudo chown -R 1000:1000 "$RUNNER_TEMP/pizzabi-live-state"
+          chmod -R u+rwX "$RUNNER_TEMP/pizzabi-live-state"
+          echo "Restored state from $STATE_IMAGE:$STATE_TAG (source run $source_run_id)."
+
+      - name: Pull and verify immutable development image
+        run: |
+          set -Eeuo pipefail
+          docker pull "$DEV_IMAGE:$DEV_TAG"
+          docker image inspect "$DEV_IMAGE:$DEV_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.title" }}' | grep -Fx "Pizzabi Ubuntu Remote Development"
+          docker image inspect "$DEV_IMAGE:$DEV_TAG" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}'
+
+      - name: Start development container and configure SSH
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          STATE="$RUNNER_TEMP/pizzabi-live-state"
+          docker run -d --name "$CONTAINER_NAME" --restart=no -p 2222:2222 \
+            -v "$STATE/workspace:/workspace" \
+            -v "$STATE/projects:/home/remote/Projects" \
+            -v "$STATE/omx:/home/remote/.omx" \
+            -v "$STATE/omx-runs:/home/remote/.omx-runs" \
+            -v "$STATE/opencode-data:/home/remote/.local/share/opencode" \
+            -v "$STATE/opencode-config:/home/remote/.config/opencode" \
+            -v "$STATE/claude:/home/remote/.claude" \
+            -v "$STATE/claude-json:/home/remote/.claude-json-state" \
+            -v "$STATE/codex:/home/remote/.codex" \
+            -v "$STATE/shell-state:/shell-state" \
+            -v "$STATE/herdr-config:/home/remote/.herdr" \
+            -v "$STATE/herdr-worktrees:/home/remote/.herdr/worktrees" \
+            -v "$STATE/cargo:/home/remote/.cargo" \
+            -v "$SSH_KEYS_DIR:/run/pizzabi-ssh:ro" \
+            --device /dev/kvm \
+            "$DEV_IMAGE:$DEV_TAG" sleep infinity
+
+          docker exec -u 0 "$CONTAINER_NAME" bash -Eeuc '
+            install -d -o remote -g remote -m 0700 /home/remote/.ssh
+            install -o remote -g remote -m 0600 /run/pizzabi-ssh/authorized_keys /home/remote/.ssh/authorized_keys
+            ln -sfn /home/remote/.claude-json-state/.claude.json /home/remote/.claude.json
+            ln -sfn /shell-state/.bashrc /home/remote/.bashrc
+            ln -sfn /shell-state/.bash_history /home/remote/.bash_history
+            cat > /etc/ssh/sshd_config.d/99-pizzabi-remote.conf <<EOF
+          Port 2222
+          PubkeyAuthentication yes
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin no
+          AllowUsers remote
+          AuthorizedKeysFile .ssh/authorized_keys
+          UsePAM yes
+          X11Forwarding no
+          EOF
+            ssh-keygen -A
+            /usr/sbin/sshd
+            chown -R remote:remote /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.claude /home/remote/.claude-json-state /home/remote/.codex /home/remote/.herdr /home/remote/.cargo /workspace /shell-state
+            chmod 700 /home/remote/.claude /home/remote/.codex 2>/dev/null || true
+          '
+          for attempt in $(seq 1 30); do
+            if docker exec "$CONTAINER_NAME" bash -c 'ss -lnt | grep -q ":2222 "'; then break; fi
+            sleep 2
+          done
+          docker exec "$CONTAINER_NAME" bash -c 'ss -lnt | grep -q ":2222 "' || { echo "::error::sshd did not listen on port 2222"; exit 1; }
+
+      - name: Connect Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: pizzabi-ghcr-remote
+          use-cache: true
+
+      - name: Publish remote SSH endpoint
+        id: endpoint
+        run: |
+          set -Eeuo pipefail
+          TS_IP="$(tailscale ip -4 | head -n1)"
+          [[ "$TS_IP" =~ ^[0-9.]+$ ]] || { echo "::error::Could not determine Tailscale IPv4 address"; exit 1; }
+          echo "ip=$TS_IP" >> "$GITHUB_OUTPUT"
+          echo "## Pizzabi GHCR remote development session" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "- Host: `$TS_IP`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Port: `2222`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- User: `remote`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: `$DEV_IMAGE:$DEV_TAG`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- State restored from: `$STATE_IMAGE:$STATE_TAG`" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "Connect using: `ssh -p 2222 remote@$TS_IP`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Remote session is ready. Cancel this workflow to end early; otherwise it closes after $SESSION_TIMEOUT minutes."
+
+      - name: Keep remote session alive
+        run: |
+          set -Eeuo pipefail
+          sleep "$(( SESSION_TIMEOUT * 60 ))"
+
+      - name: Snapshot, encrypt, verify and publish state
+        id: snapshot
+        if: always() && inputs.publish_state
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if ! docker container inspect "$CONTAINER_NAME" >/dev/null 2>&1; then
+            echo "::warning::Development container was never created; refusing to publish an empty state snapshot."
+            exit 1
+          fi
+          STATE="$RUNNER_TEMP/pizzabi-live-state"
+          OUT="$RUNNER_TEMP/pizzabi-state-source"
+          CONTEXT="$RUNNER_TEMP/pizzabi-state-build"
+          mkdir -m 700 -p "$OUT" "$CONTEXT/state/payload"
+
+          make_archive() {
+            local name="$1" source="$2"
+            sudo tar -czf "$OUT/$name.tar.gz" -C "$source" .
+          }
+          make_archive workspace "$STATE/workspace"
+          make_archive projects "$STATE/projects"
+          make_archive omx-home-data "$STATE/omx"
+          make_archive omx-runs-data "$STATE/omx-runs"
+          make_archive opencode-data "$STATE/opencode-data"
+          make_archive opencode-config "$STATE/opencode-config"
+          make_archive claude-data "$STATE/claude"
+          make_archive claude-json "$STATE/claude-json"
+          make_archive codex-data "$STATE/codex"
+          make_archive shell-state "$STATE/shell-state"
+          make_archive herdr-config "$STATE/herdr-config"
+          make_archive herdr-worktrees "$STATE/herdr-worktrees"
+          make_archive cargo-home "$STATE/cargo"
+
+          ARTIFACT_NAME="linux-remote-workspace-$RUNNER_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          cat > "$OUT/snapshot-manifest.json" <<EOF
+          {
+            "artifact_name": "$ARTIFACT_NAME",
+            "runner_id": "$RUNNER_ID",
+            "run_id": "$GITHUB_RUN_ID",
+            "run_number": "$GITHUB_RUN_NUMBER",
+            "run_attempt": "$GITHUB_RUN_ATTEMPT",
+            "sha": "$GITHUB_SHA",
+            "ref": "$GITHUB_REF",
+            "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          (cd "$OUT" && sha256sum workspace.tar.gz projects.tar.gz omx-home-data.tar.gz omx-runs-data.tar.gz opencode-data.tar.gz opencode-config.tar.gz claude-data.tar.gz claude-json.tar.gz codex-data.tar.gz shell-state.tar.gz herdr-config.tar.gz herdr-worktrees.tar.gz cargo-home.tar.gz snapshot-manifest.json > checksums.sha256)
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source --directory "$OUT" --runner-id "$RUNNER_ID" --run-id "$GITHUB_RUN_ID" --artifact-name "$ARTIFACT_NAME"
+
+          FILES=(workspace.tar.gz projects.tar.gz omx-home-data.tar.gz omx-runs-data.tar.gz opencode-data.tar.gz opencode-config.tar.gz claude-data.tar.gz claude-json.tar.gz codex-data.tar.gz shell-state.tar.gz herdr-config.tar.gz herdr-worktrees.tar.gz cargo-home.tar.gz snapshot-manifest.json checksums.sha256)
+          for name in "${FILES[@]}"; do
+            age --encrypt --recipient "$AGE_RECIPIENT" --output "$CONTEXT/state/payload/$name.age" "$OUT/$name"
+          done
+          export STATE_DIR="$CONTEXT/state"
+          python3 - <<'PY'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          root=Path(os.environ["STATE_DIR"])
+          names=["workspace.tar.gz","projects.tar.gz","omx-home-data.tar.gz","omx-runs-data.tar.gz","opencode-data.tar.gz","opencode-config.tar.gz","claude-data.tar.gz","claude-json.tar.gz","codex-data.tar.gz","shell-state.tar.gz","herdr-config.tar.gz","herdr-worktrees.tar.gz","cargo-home.tar.gz","snapshot-manifest.json","checksums.sha256"]
+          files=[]
+          for name in names:
+              enc=name+".age"
+              files.append({"source_name":name,"encrypted_name":enc,"sha256":hashlib.sha256((root/"payload"/enc).read_bytes()).hexdigest()})
+          manifest={"schema_version":1,"runner_id":os.environ["RUNNER_ID"],"source_run_id":os.environ["GITHUB_RUN_ID"],"source_run_number":os.environ["GITHUB_RUN_NUMBER"],"source_run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"source_sha":os.environ["GITHUB_SHA"],"source_ref":os.environ["GITHUB_REF"],"source_repository":os.environ["GITHUB_REPOSITORY"],"source_artifact_name":os.environ["ARTIFACT_NAME"],"created_at":datetime.now(timezone.utc).isoformat(),"encryption":{"format":"age","recipient":os.environ["AGE_RECIPIENT"]},"files":files}
+          (root/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")
+          PY
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-encrypted --directory "$CONTEXT/state" --runner-id "$RUNNER_ID"
+          cp docker/ubuntu-remote/state-image/Dockerfile "$CONTEXT/Dockerfile"
+
+          IMMUTABLE_TAG="run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
+          docker build --label "io.pizzabi.runner.id=$RUNNER_ID" --label "io.pizzabi.runner.source-run=$GITHUB_RUN_ID" -t "$STATE_IMAGE:$IMMUTABLE_TAG" "$CONTEXT"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$STATE_IMAGE:$IMMUTABLE_TAG"
+
+          # Pull back and validate the immutable image before moving latest.
+          docker pull "$STATE_IMAGE:$IMMUTABLE_TAG"
+          VERIFY_CONTAINER="$(docker create "$STATE_IMAGE:$IMMUTABLE_TAG")"
+          VERIFY_DIR="$RUNNER_TEMP/pizzabi-state-pullback"
+          mkdir -p "$VERIFY_DIR"
+          trap 'docker rm -f "$VERIFY_CONTAINER" >/dev/null 2>&1 || true; rm -f "$AGE_IDENTITY_FILE"; rm -rf "$OUT" "$CONTEXT" "$VERIFY_DIR" "$RUNNER_TEMP/pizzabi-state-decrypted" "$RUNNER_TEMP/pizzabi-state-staging"' EXIT
+          docker cp "$VERIFY_CONTAINER:/state/." "$VERIFY_DIR/"
+          docker rm "$VERIFY_CONTAINER" >/dev/null
+          python3 docker/ubuntu-remote/state-image/state_bundle.py verify-encrypted --directory "$VERIFY_DIR" --runner-id "$RUNNER_ID"
+          docker tag "$STATE_IMAGE:$IMMUTABLE_TAG" "$STATE_IMAGE:latest"
+          docker push "$STATE_IMAGE:latest"
+          echo "Published and pull-back-verified $STATE_IMAGE:$IMMUTABLE_TAG; latest now points to it."
+
+      - name: Stop and remove development container
+        if: always()
+        run: docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+      - name: Remove temporary credentials and plaintext state
+        if: always()
+        run: |
+          set +e
+          rm -f "${AGE_IDENTITY_FILE:-}" "$RUNNER_TEMP/pizzabi-secrets/authorized_keys"
+          rm -rf "$RUNNER_TEMP/pizzabi-secrets" "$RUNNER_TEMP/pizzabi-state-image" "$RUNNER_TEMP/pizzabi-state-decrypted" "$RUNNER_TEMP/pizzabi-state-staging" "$RUNNER_TEMP/pizzabi-state-source" "$RUNNER_TEMP/pizzabi-state-build" "$RUNNER_TEMP/pizzabi-state-pullback" "$RUNNER_TEMP/state-files.tsv"
+          docker logout ghcr.io >/dev/null 2>&1 || true
