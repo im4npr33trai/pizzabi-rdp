@@ -1086,16 +1086,23 @@ jobs:
           start_proxy() {
             local name="$1"
             local expected_cmd="$2"
+            local alternative_cmd="${3:-}"
             local pidfile="$PID_DIR/$name.pid"
             local logfile="$LOG_DIR/$name.log"
             local pid=""
             local cmdline=""
 
+            process_matches() {
+              local actual_cmd="$1"
+              [[ "$actual_cmd" == *"$expected_cmd"* ]] ||
+                { [ -n "$alternative_cmd" ] && [[ "$actual_cmd" == *"$alternative_cmd"* ]]; }
+            }
+
             if [ -s "$pidfile" ]; then
               pid="$(cat "$pidfile")"
               if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
                 cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-                if [[ "$cmdline" == *"$expected_cmd"* ]]; then
+                if process_matches "$cmdline"; then
                   echo "$name is already running (PID $pid)."
                   return 0
                 fi
@@ -1130,8 +1137,8 @@ jobs:
             fi
 
             cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
-            if [[ "$cmdline" != *"$expected_cmd"* ]]; then
-              echo "$name PID $pid does not match expected command: $cmdline"
+            if ! process_matches "$cmdline"; then
+              echo "$name PID $pid does not match an allowed command: $cmdline"
               tail -60 "$logfile" 2>/dev/null || true
               return 1
             fi
@@ -1139,7 +1146,9 @@ jobs:
             echo "$name started successfully (PID $pid). Log: $logfile"
           }
 
-          start_proxy rproxy "/workspace/rproxy.sh"
+          # rproxy.sh execs ./anthropic-proxy, so its PID command line changes
+          # from the shell wrapper to the Rust binary after startup.
+          start_proxy rproxy "/workspace/rproxy.sh" "./anthropic-proxy"
           start_proxy codex-nvidia-proxy "/workspace/codex-nvidia-proxy/responses_proxy.cjs"
           echo "Both agent proxy services are running."
           START_AGENT_PROXIES
