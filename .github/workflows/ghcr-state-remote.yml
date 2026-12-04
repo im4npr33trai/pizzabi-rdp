@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          python3 - <<'PY' >> "$GITHUB_ENV"
+          RUNNER_ID="$(python3 - <<'PY'
           import json
           import re
           from pathlib import Path
@@ -71,9 +71,11 @@ jobs:
           runner_id = str(config["runner"]["id"])
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
               raise SystemExit("runner.id contains unsupported characters")
-          print(f"RUNNER_ID={runner_id}")
-          print(f"Loaded persistent runner identity: {runner_id}")
+          print(runner_id)
           PY
+          )"
+          echo "RUNNER_ID=$RUNNER_ID" >> "$GITHUB_ENV"
+          echo "Loaded stable runner identity: $RUNNER_ID"
 
       - name: Validate inputs and required secrets
         env:
