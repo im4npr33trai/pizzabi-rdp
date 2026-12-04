@@ -1488,7 +1488,29 @@ jobs:
           snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive projects "$RUNNER_TEMP/remote-projects" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
-          snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
+
+          # OMX Madmax writes short-lived notification/GC state files while the
+          # runner is shutting down. Copy its run tree to a staging directory and
+          # archive that stable copy so concurrent live writes cannot make the
+          # post-archive completeness audit report a false omission.
+          OMX_RUNS_SNAPSHOT="$RUNNER_TEMP/snapshot-source-omx-runs-data"
+          mkdir -p "$OMX_RUNS_SNAPSHOT"
+          OMX_RUNS_SNAPSHOT_READY=false
+          for attempt in 1 2 3; do
+            find "$OMX_RUNS_SNAPSHOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+            if cp -a "$RUNNER_TEMP/remote-omx-runs-data/." "$OMX_RUNS_SNAPSHOT/"; then
+              OMX_RUNS_SNAPSHOT_READY=true
+              break
+            fi
+            echo "::warning::OMX run-state staging copy changed during attempt $attempt; retrying."
+            sleep 1
+          done
+          if [ "$OMX_RUNS_SNAPSHOT_READY" != true ]; then
+            echo "::error::Could not stage OMX Madmax run data after 3 attempts."
+            exit 1
+          fi
+          snapshot_archive omx-runs-data "$OMX_RUNS_SNAPSHOT"
+
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
 
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
@@ -1567,7 +1589,7 @@ jobs:
               ("Codex data", root / "remote-codex-data", root / "codex-data.tar.gz"),
               ("Bash dotfiles and history", root / "remote-shell-state", root / "shell-state.tar.gz"),
               ("OMX home data", root / "remote-omx-home-data", root / "omx-home-data.tar.gz"),
-              ("OMX Madmax run data", root / "remote-omx-runs-data", root / "omx-runs-data.tar.gz"),
+              ("OMX Madmax run data", root / "snapshot-source-omx-runs-data", root / "omx-runs-data.tar.gz"),
               ("Herdr config and session state", root / "remote-herdr-config", root / "herdr-config.tar.gz"),
               ("Cargo home", root / "remote-cargo-home", root / "cargo-home.tar.gz"),
           ]
