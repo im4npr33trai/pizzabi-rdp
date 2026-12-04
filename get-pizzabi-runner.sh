@@ -76,7 +76,7 @@ done
 if [[ "$PROFILE" == "ghcr" ]]; then
   HOST_PREFIX="pizzabi-ghcr-remote-"
 else
-  HOST_PREFIX="pizzabi-runner-"
+  HOST_PREFIX=""
 fi
 
 echo "Reading Tailscale peer status..." >&2
@@ -89,11 +89,10 @@ mapfile -t ONLINE_CANDIDATES < <(
     | .value as $peer
     | select($peer.Online == true)
     | (($peer.HostName // ($peer.DNSName // "" | split(".")[0])) | ascii_downcase) as $hostname
-    | select($hostname | startswith($prefix))
     | if $profile == "arch" then
         select(($peer.Tags // []) | index("tag:github-actions") != null)
       else
-        .
+        select($hostname | startswith($prefix))
       end
     | [
         $hostname,
@@ -104,7 +103,11 @@ mapfile -t ONLINE_CANDIDATES < <(
 )
 
 if (( ${#ONLINE_CANDIDATES[@]} == 0 )); then
-  echo "No online $PROFILE Pizzabi runner found (prefix: $HOST_PREFIX)." >&2
+  if [[ "$PROFILE" == "arch" ]]; then
+    echo "No online Arch Pizzabi runner with tag:github-actions was found." >&2
+  else
+    echo "No online GHCR Pizzabi runner found (hostname prefix: $HOST_PREFIX)." >&2
+  fi
   exit 1
 fi
 
