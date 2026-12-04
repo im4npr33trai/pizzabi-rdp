@@ -212,8 +212,6 @@ jobs:
         run: |
           set -Eeuo pipefail
           STATE="$RUNNER_TEMP/pizzabi-live-state"
-          KVM_ARGS=()
-          if [ -e /dev/kvm ]; then KVM_ARGS+=(--device /dev/kvm); else echo "::notice::/dev/kvm is unavailable; Android emulator hardware acceleration will not be available in this session."; fi
           DOCKER_ARGS=(
             -d --name "$CONTAINER_NAME" --restart=no -p 2222:2222
             -v "$STATE/workspace:/workspace"
@@ -249,13 +247,13 @@ jobs:
             install -d -o remote -g remote -m 0700 /home/remote/.ssh
             install -o remote -g remote -m 0600 /run/pizzabi-ssh/authorized_keys /home/remote/.ssh/authorized_keys
             usermod -aG sudo remote
-            printf '%s\\n' 'remote ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/remote
+            printf '%s\n' 'remote ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/remote
             chmod 0440 /etc/sudoers.d/remote
             visudo -cf /etc/sudoers.d/remote
             ln -sfn /home/remote/.claude-json-state/.claude.json /home/remote/.claude.json
             ln -sfn /shell-state/.bashrc /home/remote/.bashrc
             ln -sfn /shell-state/.bash_history /home/remote/.bash_history
-            cat > /etc/profile.d/pizzabi-android.sh <<'ANDROID_ENV'
+            cat > /etc/profile.d/pizzabi-android.sh <<ANDROID_ENV
           export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
           export ANDROID_HOME=/opt/android-sdk
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
@@ -326,15 +324,15 @@ jobs:
             echo "::notice::Download.sh not found; the prebuilt development image already includes its utility packages."
           fi
 
-          # Configure Herdr's integrations and persistent worktree behavior.
-          docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc '
-            set -Eeuo pipefail
-            export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
-            mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config/herdr" "$HOME/.herdr/worktrees"
-            herdr integration install claude
-            herdr integration install opencode
-            herdr integration install codex
-            python3 - <<'PY'
+          # Configure Herdr integrations and persistent worktree behavior.
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'HERDR_SETUP'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config/herdr" "$HOME/.herdr/worktrees"
+          herdr integration install claude
+          herdr integration install opencode
+          herdr integration install codex
+          python3 - <<'PY'
           from pathlib import Path
           import re
           path = Path.home() / ".config" / "herdr" / "config.toml"
@@ -344,7 +342,8 @@ jobs:
               header = f"[{section}]"
               start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
               if start is None:
-                  if lines and lines[-1].strip(): lines.append("")
+                  if lines and lines[-1].strip():
+                      lines.append("")
                   lines.extend([header, f"{key} = {value}"])
                   return
               end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])), len(lines))
@@ -365,24 +364,27 @@ jobs:
           ensure_key("worktrees", "directory", '"/home/remote/.herdr/worktrees"')
           path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
           PY
-            herdr integration status || true
-          '
+          herdr integration status || true
+          HERDR_SETUP
 
           # Create the same Android API 36 AVD profile used by the Arch workflow.
-          docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc '
-            set -Eeuo pipefail
-            source /etc/profile.d/pizzabi-android.sh
-            mkdir -p "$HOME/.android"
-            if ! avdmanager list avd | grep -Fq "Name: pizzora_api36_qa"; then
-              printf "no\\n" | avdmanager create avd                 --name pizzora_api36_qa                 --package "system-images;android-36;google_apis;x86_64"                 --device pixel_6
-            else
-              echo "Android AVD pizzora_api36_qa already exists."
-            fi
-            rustc --version
-            cargo --version
-            sdkmanager --version
-            adb version
-          '
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'ANDROID_SETUP'
+          set -Eeuo pipefail
+          source /etc/profile.d/pizzabi-android.sh
+          mkdir -p "$HOME/.android"
+          if ! avdmanager list avd | grep -Fq "Name: pizzora_api36_qa"; then
+            printf 'no\\n' | avdmanager create avd \\
+              --name pizzora_api36_qa \\
+              --package "system-images;android-36;google_apis;x86_64" \\
+              --device pixel_6
+          else
+            echo "Android AVD pizzora_api36_qa already exists."
+          fi
+          rustc --version
+          cargo --version
+          sdkmanager --version
+          adb version
+          ANDROID_SETUP
 
           # Start the two agent proxy processes from the persisted workspace.
           docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'START_AGENT_PROXIES'
