@@ -214,30 +214,76 @@ jobs:
           STATE="$RUNNER_TEMP/pizzabi-live-state"
           KVM_ARGS=()
           if [ -e /dev/kvm ]; then KVM_ARGS+=(--device /dev/kvm); else echo "::notice::/dev/kvm is unavailable; Android emulator hardware acceleration will not be available in this session."; fi
-          docker run -d --name "$CONTAINER_NAME" --restart=no -p 2222:2222 \
-            -v "$STATE/workspace:/workspace" \
-            -v "$STATE/projects:/home/remote/Projects" \
-            -v "$STATE/omx:/home/remote/.omx" \
-            -v "$STATE/omx-runs:/home/remote/.omx-runs" \
-            -v "$STATE/opencode-data:/home/remote/.local/share/opencode" \
-            -v "$STATE/opencode-config:/home/remote/.config/opencode" \
-            -v "$STATE/claude:/home/remote/.claude" \
-            -v "$STATE/claude-json:/home/remote/.claude-json-state" \
-            -v "$STATE/codex:/home/remote/.codex" \
-            -v "$STATE/shell-state:/shell-state" \
-            -v "$STATE/herdr-config:/home/remote/.herdr" \
-            -v "$STATE/herdr-worktrees:/home/remote/.herdr/worktrees" \
-            -v "$STATE/cargo:/home/remote/.cargo" \
-            -v "$SSH_KEYS_DIR:/run/pizzabi-ssh:ro" \
-            --device /dev/kvm \
-            "$DEV_IMAGE:$DEV_TAG" sleep infinity
+          DOCKER_ARGS=(
+            -d --name "$CONTAINER_NAME" --restart=no -p 2222:2222
+            -v "$STATE/workspace:/workspace"
+            -v "$STATE/projects:/home/remote/Projects"
+            -v "$STATE/omx:/home/remote/.omx"
+            -v "$STATE/omx-runs:/home/remote/.omx-runs"
+            -v "$STATE/opencode-data:/home/remote/.local/share/opencode"
+            -v "$STATE/opencode-config:/home/remote/.config/opencode"
+            -v "$STATE/claude:/home/remote/.claude"
+            -v "$STATE/claude-json:/home/remote/.claude-json-state"
+            -v "$STATE/codex:/home/remote/.codex"
+            -v "$STATE/shell-state:/shell-state"
+            -v "$STATE/herdr-config:/home/remote/.herdr"
+            -v "$STATE/herdr-worktrees:/home/remote/.herdr/worktrees"
+            -v "$STATE/cargo:/home/remote/.cargo"
+            -v "$SSH_KEYS_DIR:/run/pizzabi-ssh:ro"
+          )
+          if [ -S /var/run/docker.sock ]; then
+            DOCKER_ARGS+=(-v /var/run/docker.sock:/var/run/docker.sock)
+            echo "Host Docker socket will be exposed to the development container."
+          else
+            echo "::warning::Host Docker socket is unavailable; Docker CLI will not have a daemon."
+          fi
+          if [ -e /dev/kvm ]; then
+            DOCKER_ARGS+=(--device /dev/kvm:/dev/kvm)
+            echo "Host /dev/kvm will be exposed for Android Emulator acceleration."
+          else
+            echo "::notice::/dev/kvm is unavailable; Android Emulator will run without hardware acceleration."
+          fi
+          docker run "${DOCKER_ARGS[@]}" "$DEV_IMAGE:$DEV_TAG" sleep infinity
 
           docker exec -u 0 "$CONTAINER_NAME" bash -Eeuc '
             install -d -o remote -g remote -m 0700 /home/remote/.ssh
             install -o remote -g remote -m 0600 /run/pizzabi-ssh/authorized_keys /home/remote/.ssh/authorized_keys
+            usermod -aG sudo remote
+            printf '%s\\n' 'remote ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/remote
+            chmod 0440 /etc/sudoers.d/remote
+            visudo -cf /etc/sudoers.d/remote
             ln -sfn /home/remote/.claude-json-state/.claude.json /home/remote/.claude.json
             ln -sfn /shell-state/.bashrc /home/remote/.bashrc
             ln -sfn /shell-state/.bash_history /home/remote/.bash_history
+            cat > /etc/profile.d/pizzabi-android.sh <<'ANDROID_ENV'
+          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          export ANDROID_HOME=/opt/android-sdk
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME=/opt/rustup
+          export PATH="$CARGO_HOME/bin:$HOME/.local/bin:$HOME/.opencode/bin:$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          ANDROID_ENV
+            chmod 0644 /etc/profile.d/pizzabi-android.sh
+            # Match the host Docker socket GID rather than assuming a fixed group.
+            if [ -S /var/run/docker.sock ]; then
+              DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+              DOCKER_GROUP="$(getent group "$DOCKER_GID" | cut -d: -f1 || true)"
+              if [ -z "$DOCKER_GROUP" ]; then
+                DOCKER_GROUP=hostdocker
+                getent group "$DOCKER_GROUP" >/dev/null 2>&1 || groupadd --gid "$DOCKER_GID" "$DOCKER_GROUP"
+              fi
+              usermod -aG "$DOCKER_GROUP" remote
+            fi
+            if [ -e /dev/kvm ]; then
+              KVM_GID="$(stat -c '%g' /dev/kvm)"
+              KVM_GROUP="$(getent group "$KVM_GID" | cut -d: -f1 || true)"
+              if [ -z "$KVM_GROUP" ]; then
+                KVM_GROUP=hostkvm
+                getent group "$KVM_GROUP" >/dev/null 2>&1 || groupadd --gid "$KVM_GID" "$KVM_GROUP"
+              fi
+              usermod -aG "$KVM_GROUP" remote
+              chmod g+rw /dev/kvm || true
+            fi
             cat > /etc/ssh/sshd_config.d/99-pizzabi-remote.conf <<EOF
           Port 2222
           PubkeyAuthentication yes
@@ -248,8 +294,9 @@ jobs:
           AuthorizedKeysFile .ssh/authorized_keys
           UsePAM yes
           X11Forwarding no
+          AllowTcpForwarding yes
+          PermitTunnel no
           EOF
-            # OpenSSH privilege separation requires this runtime directory in containers.
             install -d -o root -g root -m 0755 /run/sshd
             ssh-keygen -A
             /usr/sbin/sshd
@@ -261,6 +308,169 @@ jobs:
             sleep 2
           done
           docker exec "$CONTAINER_NAME" bash -c 'ss -lnt | grep -q ":2222 "' || { echo "::error::sshd did not listen on port 2222"; exit 1; }
+
+      - name: Configure Android, Herdr, terminal utilities and agent proxies
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          # The prebuilt image already contains the same base packages and CLIs
+          # installed by arch-remote.yml. Run the repo's supplemental utility
+          # installer only for its user-level setup and any missing packages.
+          if [ -f "$GITHUB_WORKSPACE/Download.sh" ]; then
+            docker cp "$GITHUB_WORKSPACE/Download.sh" "$CONTAINER_NAME:/home/remote/Download.sh"
+            docker exec -u 0 "$CONTAINER_NAME" chown remote:remote /home/remote/Download.sh
+            docker exec -u 0 "$CONTAINER_NAME" chmod 0700 /home/remote/Download.sh
+            docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME"               bash -lc 'bash /home/remote/Download.sh'
+          else
+            echo "::notice::Download.sh not found; the prebuilt development image already includes its utility packages."
+          fi
+
+          # Configure Herdr's integrations and persistent worktree behavior.
+          docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc '
+            set -Eeuo pipefail
+            export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+            mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config/herdr" "$HOME/.herdr/worktrees"
+            herdr integration install claude
+            herdr integration install opencode
+            herdr integration install codex
+            python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path.home() / ".config" / "herdr" / "config.toml"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+          def ensure_key(section, key, value):
+              header = f"[{section}]"
+              start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+              if start is None:
+                  if lines and lines[-1].strip(): lines.append("")
+                  lines.extend([header, f"{key} = {value}"])
+                  return
+              end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])), len(lines))
+              pattern = re.compile(rf"^\\s*{re.escape(key)}\\s*=")
+              for i in range(start + 1, end):
+                  if pattern.match(lines[i]):
+                      lines[i] = f"{key} = {value}"
+                      return
+              lines.insert(end, f"{key} = {value}")
+          for i, line in enumerate(lines):
+              if re.match(r"^\\s*onboarding\\s*=", line):
+                  lines[i] = "onboarding = false"
+                  break
+          else:
+              lines.insert(0, "onboarding = false")
+          ensure_key("session", "resume_agents_on_restore", "true")
+          ensure_key("experimental", "pane_history", "true")
+          ensure_key("worktrees", "directory", '"/home/remote/.herdr/worktrees"')
+          path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+          PY
+            herdr integration status || true
+          '
+
+          # Create the same Android API 36 AVD profile used by the Arch workflow.
+          docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc '
+            set -Eeuo pipefail
+            source /etc/profile.d/pizzabi-android.sh
+            mkdir -p "$HOME/.android"
+            if ! avdmanager list avd | grep -Fq "Name: pizzora_api36_qa"; then
+              printf "no\\n" | avdmanager create avd                 --name pizzora_api36_qa                 --package "system-images;android-36;google_apis;x86_64"                 --device pixel_6
+            else
+              echo "Android AVD pizzora_api36_qa already exists."
+            fi
+            rustc --version
+            cargo --version
+            sdkmanager --version
+            adb version
+          '
+
+          # Start the two agent proxy processes from the persisted workspace.
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'START_AGENT_PROXIES'
+          set -Eeuo pipefail
+          command -v node >/dev/null 2>&1 || { echo "Node.js is required for the Codex NVIDIA proxy."; exit 1; }
+          test -f /workspace/rproxy.sh || { echo "Missing /workspace/rproxy.sh in restored workspace."; exit 1; }
+          test -f /workspace/codex-nvidia-proxy/responses_proxy.cjs || { echo "Missing /workspace/codex-nvidia-proxy/responses_proxy.cjs in restored workspace."; exit 1; }
+          LOG_DIR="$HOME/.local/state/pizzabi-proxies"
+          PID_DIR="$HOME/.local/run/pizzabi-proxies"
+          mkdir -p "$LOG_DIR" "$PID_DIR"
+          chmod 700 "$LOG_DIR" "$PID_DIR"
+          start_proxy() {
+            local name="$1" expected_cmd="$2" alternative_cmd="${3:-}"
+            local pidfile="$PID_DIR/$name.pid" logfile="$LOG_DIR/$name.log" pid="" cmdline=""
+            process_matches() {
+              local actual="$1"
+              [[ "$actual" == *"$expected_cmd"* ]] || { [ -n "$alternative_cmd" ] && [[ "$actual" == *"$alternative_cmd"* ]]; }
+            }
+            if [ -s "$pidfile" ]; then
+              pid="$(cat "$pidfile")"
+              if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+                cmdline="$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+                if process_matches "$cmdline"; then echo "$name already running (PID $pid)."; return 0; fi
+              fi
+            fi
+            rm -f "$pidfile"
+            case "$name" in
+              rproxy) cd /workspace; nohup bash /workspace/rproxy.sh >> "$logfile" 2>&1 < /dev/null & ;;
+              codex-nvidia-proxy) cd /workspace/codex-nvidia-proxy; nohup node /workspace/codex-nvidia-proxy/responses_proxy.cjs >> "$logfile" 2>&1 < /dev/null & ;;
+              *) echo "Unknown proxy: $name"; return 1 ;;
+            esac
+            pid="$!"
+            printf '%s\\n' "$pid" > "$pidfile"
+            sleep 3
+            if ! kill -0 "$pid" 2>/dev/null; then tail -60 "$logfile" || true; return 1; fi
+            cmdline="$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+            if ! process_matches "$cmdline"; then echo "$name PID does not match expected command: $cmdline"; tail -60 "$logfile" || true; return 1; fi
+            echo "$name started (PID $pid); log: $logfile"
+          }
+          start_proxy rproxy "/workspace/rproxy.sh" "./anthropic-proxy"
+          start_proxy codex-nvidia-proxy "/workspace/codex-nvidia-proxy/responses_proxy.cjs"
+          START_AGENT_PROXIES
+
+      - name: Verify Agent Proxy Services
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker exec -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -lc '
+            set -Eeuo pipefail
+            for service in rproxy codex-nvidia-proxy; do
+              pidfile="$HOME/.local/run/pizzabi-proxies/$service.pid"
+              test -s "$pidfile" || { echo "Missing PID file for $service."; exit 1; }
+              pid="$(cat "$pidfile")"
+              kill -0 "$pid"
+              printf "%s: " "$service"
+              tr "\\0" " " < "/proc/$pid/cmdline"
+              echo
+            done
+          '
+
+      - name: Verify Full Development Environment
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc '
+            set -Eeuo pipefail
+            source /etc/profile.d/pizzabi-android.sh
+            echo "---- Development tools ----"
+            java -version
+            git --version
+            docker --version
+            docker compose version
+            gh --version
+            node --version
+            npm --version
+            omx --help >/dev/null
+            claude --version
+            opencode --version
+            codex --version
+            herdr --version
+            rustc --version
+            cargo --version
+            echo "---- Docker daemon ----"
+            docker info >/dev/null 2>&1 && echo "Host Docker daemon reachable." || echo "::warning::Docker daemon unavailable."
+            echo "---- Android/KVM ----"
+            if [ -e /dev/kvm ]; then emulator -accel-check || true; else echo "KVM unavailable; emulator will be unaccelerated."; fi
+            avdmanager list avd
+          '
 
       - name: Connect Tailscale
         uses: tailscale/github-action@v3
