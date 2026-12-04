@@ -346,7 +346,7 @@ jobs:
                       lines.append("")
                   lines.extend([header, f"{key} = {value}"])
                   return
-              end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\\[", lines[i])), len(lines))
+              end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\[", lines[i])), len(lines))
               pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
               for i in range(start + 1, end):
                   if pattern.match(lines[i]):
@@ -373,10 +373,7 @@ jobs:
           source /etc/profile.d/pizzabi-android.sh
           mkdir -p "$HOME/.android"
           if ! avdmanager list avd | grep -Fq "Name: pizzora_api36_qa"; then
-            printf 'no\n' | avdmanager create avd \\
-              --name pizzora_api36_qa \\
-              --package "system-images;android-36;google_apis;x86_64" \\
-              --device pixel_6
+            printf 'no\n' | avdmanager create avd --name pizzora_api36_qa --package "system-images;android-36;google_apis;x86_64" --device pixel_6
           else
             echo "Android AVD pizzora_api36_qa already exists."
           fi
