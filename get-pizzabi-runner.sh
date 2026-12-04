@@ -103,13 +103,13 @@ mapfile -t ONLINE_CANDIDATES < <(
   ' <<< "$STATUS_JSON"
 )
 
-if (( \${#ONLINE_CANDIDATES[@]} == 0 )); then
+if (( ${#ONLINE_CANDIDATES[@]} == 0 )); then
   echo "No online $PROFILE Pizzabi runner found (prefix: $HOST_PREFIX)." >&2
   exit 1
 fi
 
 declare -a REACHABLE=()
-for candidate in "\${ONLINE_CANDIDATES[@]}"; do
+for candidate in "${ONLINE_CANDIDATES[@]}"; do
   IFS=$'\t' read -r hostname ip <<< "$candidate"
   [[ -n "$ip" ]] || continue
   if nc -z -w 3 "$ip" "$SSH_PORT" >/dev/null 2>&1; then
@@ -117,19 +117,19 @@ for candidate in "\${ONLINE_CANDIDATES[@]}"; do
   fi
 done
 
-if (( \${#REACHABLE[@]} == 0 )); then
-  echo "Found \${#ONLINE_CANDIDATES[@]} online runner(s), but none accepted TCP connections on port $SSH_PORT." >&2
-  printf '  %s\n' "\${ONLINE_CANDIDATES[@]}" >&2
+if (( ${#REACHABLE[@]} == 0 )); then
+  echo "Found ${#ONLINE_CANDIDATES[@]} online runner(s), but none accepted TCP connections on port $SSH_PORT." >&2
+  printf '  %s\n' "${ONLINE_CANDIDATES[@]}" >&2
   exit 1
 fi
 
-if (( \${#REACHABLE[@]} > 1 )); then
+if (( ${#REACHABLE[@]} > 1 )); then
   echo "Multiple active $PROFILE runners have SSH reachable; refusing to guess:" >&2
-  printf '  %s\n' "\${REACHABLE[@]}" >&2
+  printf '  %s\n' "${REACHABLE[@]}" >&2
   exit 1
 fi
 
-IFS=$'\t' read -r RUNNER_HOST RUNNER_IP <<< "\${REACHABLE[0]}"
+IFS=$'\t' read -r RUNNER_HOST RUNNER_IP <<< "${REACHABLE[0]}"
 
 if [[ "$ACTION" == "ip" ]]; then
   printf '%s\n' "$RUNNER_IP"
