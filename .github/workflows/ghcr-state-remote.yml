@@ -319,7 +319,7 @@ jobs:
             docker cp "$GITHUB_WORKSPACE/Download.sh" "$CONTAINER_NAME:/home/remote/Download.sh"
             docker exec -u 0 "$CONTAINER_NAME" chown remote:remote /home/remote/Download.sh
             docker exec -u 0 "$CONTAINER_NAME" chmod 0700 /home/remote/Download.sh
-            docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME"               bash -lc 'bash /home/remote/Download.sh'
+            docker exec -u remote -e HOME=/home/remote "$CONTAINER_NAME" bash -lc 'bash /home/remote/Download.sh'
           else
             echo "::notice::Download.sh not found; the prebuilt development image already includes its utility packages."
           fi
@@ -346,15 +346,15 @@ jobs:
                       lines.append("")
                   lines.extend([header, f"{key} = {value}"])
                   return
-              end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])), len(lines))
-              pattern = re.compile(rf"^\\s*{re.escape(key)}\\s*=")
+              end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\\[", lines[i])), len(lines))
+              pattern = re.compile(rf"^\s*{re.escape(key)}\s*=")
               for i in range(start + 1, end):
                   if pattern.match(lines[i]):
                       lines[i] = f"{key} = {value}"
                       return
               lines.insert(end, f"{key} = {value}")
           for i, line in enumerate(lines):
-              if re.match(r"^\\s*onboarding\\s*=", line):
+              if re.match(r"^\s*onboarding\s*=", line):
                   lines[i] = "onboarding = false"
                   break
           else:
@@ -362,7 +362,7 @@ jobs:
           ensure_key("session", "resume_agents_on_restore", "true")
           ensure_key("experimental", "pane_history", "true")
           ensure_key("worktrees", "directory", '"/home/remote/.herdr/worktrees"')
-          path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+          path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
           PY
           herdr integration status || true
           HERDR_SETUP
@@ -373,7 +373,7 @@ jobs:
           source /etc/profile.d/pizzabi-android.sh
           mkdir -p "$HOME/.android"
           if ! avdmanager list avd | grep -Fq "Name: pizzora_api36_qa"; then
-            printf 'no\\n' | avdmanager create avd \\
+            printf 'no\n' | avdmanager create avd \\
               --name pizzora_api36_qa \\
               --package "system-images;android-36;google_apis;x86_64" \\
               --device pixel_6
@@ -406,7 +406,7 @@ jobs:
             if [ -s "$pidfile" ]; then
               pid="$(cat "$pidfile")"
               if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-                cmdline="$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+                cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
                 if process_matches "$cmdline"; then echo "$name already running (PID $pid)."; return 0; fi
               fi
             fi
@@ -417,10 +417,10 @@ jobs:
               *) echo "Unknown proxy: $name"; return 1 ;;
             esac
             pid="$!"
-            printf '%s\\n' "$pid" > "$pidfile"
+            printf '%s\n' "$pid" > "$pidfile"
             sleep 3
             if ! kill -0 "$pid" 2>/dev/null; then tail -60 "$logfile" || true; return 1; fi
-            cmdline="$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+            cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
             if ! process_matches "$cmdline"; then echo "$name PID does not match expected command: $cmdline"; tail -60 "$logfile" || true; return 1; fi
             echo "$name started (PID $pid); log: $logfile"
           }
@@ -440,7 +440,7 @@ jobs:
               pid="$(cat "$pidfile")"
               kill -0 "$pid"
               printf "%s: " "$service"
-              tr "\\0" " " < "/proc/$pid/cmdline"
+              tr "\0" " " < "/proc/$pid/cmdline"
               echo
             done
           '
