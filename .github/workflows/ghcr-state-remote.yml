@@ -224,7 +224,7 @@ jobs:
             -v "$STATE/claude-json:/home/remote/.claude-json-state"
             -v "$STATE/codex:/home/remote/.codex"
             -v "$STATE/shell-state:/shell-state"
-            -v "$STATE/herdr-config:/home/remote/.herdr"
+            -v "$STATE/herdr-config:/herdr-config"
             -v "$STATE/herdr-worktrees:/home/remote/.herdr/worktrees"
             -v "$STATE/cargo:/home/remote/.cargo"
             -v "$SSH_KEYS_DIR:/run/pizzabi-ssh:ro"
@@ -250,6 +250,8 @@ jobs:
             printf '%s\n' 'remote ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/remote
             chmod 0440 /etc/sudoers.d/remote
             visudo -cf /etc/sudoers.d/remote
+            install -d -o remote -g remote /home/remote/.config
+            ln -sfn /herdr-config /home/remote/.config/herdr
             ln -sfn /home/remote/.claude-json-state/.claude.json /home/remote/.claude.json
             ln -sfn /shell-state/.bashrc /home/remote/.bashrc
             ln -sfn /shell-state/.bash_history /home/remote/.bash_history
@@ -298,7 +300,7 @@ jobs:
             install -d -o root -g root -m 0755 /run/sshd
             ssh-keygen -A
             /usr/sbin/sshd
-            chown -R remote:remote /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.claude /home/remote/.claude-json-state /home/remote/.codex /home/remote/.herdr /home/remote/.cargo /workspace /shell-state
+            chown -R remote:remote /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.claude /home/remote/.claude-json-state /home/remote/.codex /herdr-config /home/remote/.cargo /workspace /shell-state
             chmod 700 /home/remote/.claude /home/remote/.codex 2>/dev/null || true
           '
           for attempt in $(seq 1 30); do
