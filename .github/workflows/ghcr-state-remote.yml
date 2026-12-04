@@ -40,7 +40,6 @@ jobs:
     env:
       DEV_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp
       STATE_IMAGE: ghcr.io/imanpr33trai/pizzabi-rdp-state
-      RUNNER_ID: pizzabi-remote-01
       CONTAINER_NAME: pizzabi-ghcr-remote
       AGE_RECIPIENT: ${{ vars.PIZZABI_STATE_AGE_RECIPIENT }}
       STATE_TAG: ${{ inputs.state_tag }}
@@ -53,6 +52,28 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: Singh
+      - name: Load stable runner identity
+        id: runner_identity
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          import re
+          from pathlib import Path
+
+          config_path = Path(".github/runner-persistence.json")
+          if not config_path.is_file():
+              raise SystemExit("Missing .github/runner-persistence.json")
+          config = json.loads(config_path.read_text(encoding="utf-8"))
+          if config.get("schema_version") != 1:
+              raise SystemExit("Unsupported runner persistence config schema_version")
+          runner_id = str(config["runner"]["id"])
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
+              raise SystemExit("runner.id contains unsupported characters")
+          print(f"RUNNER_ID={runner_id}")
+          print(f"Loaded persistent runner identity: {runner_id}")
+          PY
 
       - name: Validate inputs and required secrets
         env:
@@ -243,7 +264,7 @@ jobs:
         uses: tailscale/github-action@v3
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
-          hostname: pizzabi-ghcr-remote
+          hostname: pizzabi-ghcr-remote-${{ github.run_id }}-${{ github.run_attempt }}
           use-cache: true
 
       - name: Publish remote SSH endpoint
@@ -255,13 +276,13 @@ jobs:
           echo "ip=$TS_IP" >> "$GITHUB_OUTPUT"
           echo "## Pizzabi GHCR remote development session" >> "$GITHUB_STEP_SUMMARY"
           echo >> "$GITHUB_STEP_SUMMARY"
-          echo "- Host: `$TS_IP`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Port: `2222`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- User: `remote`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Image: `$DEV_IMAGE:$DEV_TAG`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- State restored from: `$STATE_IMAGE:$STATE_TAG`" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- Host: `%s`\n' "$TS_IP" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- Port: `2222`\n' >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- User: `remote`\n' "$GITHUB_STEP_SUMMARY"
+          printf -- '- Image: `%s:%s`\n' "$DEV_IMAGE" "$DEV_TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- State restored from: `%s:%s`\n' "$STATE_IMAGE" "$STATE_TAG" >> "$GITHUB_STEP_SUMMARY"
           echo >> "$GITHUB_STEP_SUMMARY"
-          echo "Connect using: `ssh -p 2222 remote@$TS_IP`" >> "$GITHUB_STEP_SUMMARY"
+          printf -- 'Connect using: `ssh -p 2222 remote@%s`\n' "$TS_IP" >> "$GITHUB_STEP_SUMMARY"
           echo "Remote session is ready. Cancel this workflow to end early; otherwise it closes after $SESSION_TIMEOUT minutes."
 
       - name: Keep remote session alive
