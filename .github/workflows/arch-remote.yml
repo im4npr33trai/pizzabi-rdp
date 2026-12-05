@@ -1070,12 +1070,12 @@ jobs:
               else
                 nohup bash -c 'exec "$HOME/.local/bin/hermes" gateway run' \
                   >> "$HOME/.hermes/logs/gateway.log" 2>&1 </dev/null &
-                echo "$!" > /run/hermes-gateway.pid
+                echo "$!" | sudo tee /run/hermes-gateway.pid >/dev/null
                 sleep 3
                 if kill -0 "$(cat /run/hermes-gateway.pid)" 2>/dev/null; then
                   echo "Hermes gateway started in the background; log: ~/.hermes/logs/gateway.log"
                 else
-                  rm -f /run/hermes-gateway.pid
+                  sudo rm -f /run/hermes-gateway.pid
                   echo "::warning::Hermes gateway did not remain running. Check ~/.hermes/logs/gateway.log and run 'hermes doctor'."
                 fi
               fi
