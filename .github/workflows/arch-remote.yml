@@ -1393,22 +1393,37 @@ jobs:
               linux-remote bash -s <<'CONTAINER_CLEANUP'
           set -Eeuo pipefail
 
-          # Stop Hermes cleanly before snapshotting its SQLite/session state.
+          # Stop interactive agent servers and auxiliary services before snapshotting.
+          # Keep sshd and Tailscale alive: they are required by the runner shutdown path.
+          stop_remote_processes() {
+            local signal="$1"
+            local patterns=(
+              '(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'
+              'hermes gateway run'
+              'opencode.*(serve|web|server)'
+              '(^|/)(cloudflared|ngrok|frpc|frps|rathole|socat|websockify|ttyd|code-server)([[:space:]]|$)'
+              '(^|/)(mitmproxy|privoxy|tinyproxy|squid)([[:space:]]|$)'
+            )
+            local pattern
+            for pattern in "${patterns[@]}"; do
+              pkill "-$signal" -u remote -f "$pattern" 2>/dev/null || true
+            done
+          }
+
+          echo "Requesting graceful shutdown of Hermes gateway..."
           if [ -s /run/hermes-gateway.pid ]; then
             HERMES_GATEWAY_PID="$(cat /run/hermes-gateway.pid)"
             if [[ "$HERMES_GATEWAY_PID" =~ ^[0-9]+$ ]] && kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null; then
               kill -TERM "$HERMES_GATEWAY_PID" || true
-              for _ in $(seq 1 10); do
-                kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null || break
-                sleep 1
-              done
-              if kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null; then
-                echo "::warning::Hermes gateway did not stop gracefully; sending SIGKILL."
-                kill -KILL "$HERMES_GATEWAY_PID" || true
-              fi
             fi
             rm -f /run/hermes-gateway.pid
           fi
+
+          echo "Stopping remote agent CLIs, agent servers and auxiliary proxy services..."
+          stop_remote_processes TERM
+          sleep 3
+          stop_remote_processes KILL
+          echo "Agent and auxiliary service shutdown requests completed; sshd and Tailscale remain untouched."
 
           cleanup_project_outputs() {
             local root="$1"
@@ -1588,7 +1603,26 @@ jobs:
 
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
 
-          snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
+          # OpenCode's storage/snapshot object tree can receive writes while the
+          # runner is shutting down. Stage it after agent processes have stopped,
+          # retry transient copy failures, and archive only the staged copy.
+          OPENCODE_DATA_SNAPSHOT="$RUNNER_TEMP/snapshot-source-opencode-data"
+          mkdir -p "$OPENCODE_DATA_SNAPSHOT"
+          OPENCODE_DATA_SNAPSHOT_READY=false
+          for attempt in 1 2 3 4 5; do
+            find "$OPENCODE_DATA_SNAPSHOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+            if cp -a "$RUNNER_TEMP/remote-opencode-data/." "$OPENCODE_DATA_SNAPSHOT/"; then
+              OPENCODE_DATA_SNAPSHOT_READY=true
+              break
+            fi
+            echo "::warning::OpenCode data staging copy changed or failed on attempt $attempt/5; retrying."
+            sleep 2
+          done
+          if [ "$OPENCODE_DATA_SNAPSHOT_READY" != true ]; then
+            echo "::error::Could not stage OpenCode data after 5 attempts; refusing to create an incomplete snapshot."
+            exit 1
+          fi
+          snapshot_archive opencode-data "$OPENCODE_DATA_SNAPSHOT"
           snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
 
           snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
@@ -1671,7 +1705,7 @@ jobs:
 
           root = Path(sys.argv[1])
           archive_pairs = [
-              ("OpenCode data", root / "remote-opencode-data", root / "opencode-data.tar.gz"),
+              ("OpenCode data", root / "snapshot-source-opencode-data", root / "opencode-data.tar.gz"),
               ("OpenCode config", root / "remote-opencode-config", root / "opencode-config.tar.gz"),
               ("Claude data", root / "remote-claude-data", root / "claude-data.tar.gz"),
               ("Claude global config", root / "remote-claude-json", root / "claude-json.tar.gz"),
