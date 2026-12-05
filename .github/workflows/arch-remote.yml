@@ -1401,6 +1401,7 @@ jobs:
               '(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'
               'hermes gateway run'
               'opencode.*(serve|web|server)'
+              '(^|/)(rproxy\.sh|anthropic-proxy|responses_proxy\.cjs)([[:space:]]|$)'
               '(^|/)(cloudflared|ngrok|frpc|frps|rathole|socat|websockify|ttyd|code-server)([[:space:]]|$)'
               '(^|/)(mitmproxy|privoxy|tinyproxy|squid)([[:space:]]|$)'
             )
@@ -1419,11 +1420,39 @@ jobs:
             rm -f /run/hermes-gateway.pid
           fi
 
-          echo "Stopping remote agent CLIs, agent servers and auxiliary proxy services..."
+          echo "Stopping configured PizzaBI proxy services using their PID files..."
+          PROXY_PID_DIR=/home/remote/.local/run/pizzabi-proxies
+          for service in rproxy codex-nvidia-proxy; do
+            pidfile="$PROXY_PID_DIR/$service.pid"
+            [ -s "$pidfile" ] || continue
+            pid="$(cat "$pidfile")"
+            if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+              cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+              case "$service:$cmdline" in
+                rproxy:*"/workspace/rproxy.sh"*|rproxy:*"./anthropic-proxy"*|codex-nvidia-proxy:*"/workspace/codex-nvidia-proxy/responses_proxy.cjs"*)
+                  kill -TERM "$pid" || true
+                  for _ in $(seq 1 10); do
+                    kill -0 "$pid" 2>/dev/null || break
+                    sleep 1
+                  done
+                  if kill -0 "$pid" 2>/dev/null; then
+                    echo "::warning::Force-stopping $service (PID $pid) after graceful shutdown timeout."
+                    kill -KILL "$pid" || true
+                  fi
+                  ;;
+                *)
+                  echo "::warning::Not signaling $service PID $pid because its command line no longer matches the expected proxy."
+                  ;;
+              esac
+            fi
+            rm -f "$pidfile"
+          done
+
+          echo "Stopping remaining remote agent CLIs, agent servers and auxiliary proxy services..."
           stop_remote_processes TERM
           sleep 3
           stop_remote_processes KILL
-          echo "Agent and auxiliary service shutdown requests completed; sshd and Tailscale remain untouched."
+          echo "Agent and proxy shutdown requests completed; sshd and Tailscale remain untouched."
 
           cleanup_project_outputs() {
             local root="$1"
