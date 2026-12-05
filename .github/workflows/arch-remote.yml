@@ -1651,7 +1651,46 @@ jobs:
             echo "::error::Could not stage OpenCode data after 5 attempts; refusing to create an incomplete snapshot."
             exit 1
           fi
-          snapshot_archive opencode-data "$OPENCODE_DATA_SNAPSHOT"
+          OPENCODE_ARCHIVE_VALID=false
+          for attempt in 1 2 3; do
+            snapshot_archive opencode-data "$OPENCODE_DATA_SNAPSHOT"
+            if python3 - "$OPENCODE_DATA_SNAPSHOT" "$RUNNER_TEMP/opencode-data.tar.gz" <<'PY'
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          source = Path(sys.argv[1])
+          archive = Path(sys.argv[2])
+          source_entries = {
+              item.relative_to(source).as_posix()
+              for item in source.rglob("*")
+              if item.is_file() or item.is_symlink()
+          }
+          with tarfile.open(archive, "r:gz") as handle:
+              archived_entries = set()
+              for member in handle.getmembers():
+                  if member.isfile() or member.issym() or member.islnk():
+                      name = member.name
+                      while name.startswith("./"):
+                          name = name[2:]
+                      archived_entries.add(name)
+          missing = source_entries - archived_entries
+          if missing:
+              print(f"OpenCode staged archive omitted {len(missing)} entries: {', '.join(sorted(missing)[:10])}", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"OpenCode staged archive validated: {len(source_entries)} files/symlinks.")
+          PY
+            then
+              OPENCODE_ARCHIVE_VALID=true
+              break
+            fi
+            echo "::warning::OpenCode archive completeness check failed on attempt $attempt/3; rebuilding archive from the staged copy."
+            sleep 1
+          done
+          if [ "$OPENCODE_ARCHIVE_VALID" != true ]; then
+            echo "::error::OpenCode data archive failed completeness validation after 3 attempts."
+            exit 1
+          fi
           snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
 
           snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
