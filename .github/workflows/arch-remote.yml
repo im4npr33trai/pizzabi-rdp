@@ -173,6 +173,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-herdr-config"
           mkdir -p "$RUNNER_TEMP/remote-herdr-worktrees"
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
+          mkdir -p "$RUNNER_TEMP/remote-hermes-data"
 
       - name: Restore Google Drive Snapshot
         id: drive_restore
@@ -317,7 +318,8 @@ jobs:
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
             "$RUNNER_TEMP/remote-opencode-config" \
-            "$RUNNER_TEMP/remote-cargo-home"; do
+            "$RUNNER_TEMP/remote-cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data"; do
             mkdir -p "$target"
             find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           done
@@ -370,6 +372,16 @@ jobs:
             echo "::notice::This Drive snapshot predates separate Herdr worktree persistence."
           fi
           tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
+          if [ -s "$RESTORE_DIR/hermes-data.tar.gz" ]; then
+            if grep -Eq '  hermes-data\.tar\.gz$' "$RESTORE_DIR/checksums.sha256"; then
+              tar -xzf "$RESTORE_DIR/hermes-data.tar.gz" -C "$RUNNER_TEMP/remote-hermes-data"
+              echo "Restored Hermes Agent installation and complete ~/.hermes user state from Google Drive."
+            else
+              echo "::warning::Ignoring Hermes archive without a matching checksum entry."
+            fi
+          else
+            echo "No Hermes archive in this Google Drive snapshot; Hermes will initialize a fresh data directory."
+          fi
 
           DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
           import json
@@ -517,7 +529,8 @@ jobs:
             "$RUNNER_TEMP/remote-shell-state" \
             "$RUNNER_TEMP/remote-herdr-config" \
             "$RUNNER_TEMP/remote-herdr-worktrees" \
-            "$RUNNER_TEMP/remote-cargo-home"; do
+            "$RUNNER_TEMP/remote-cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data"; do
             mkdir -p "$target"
             find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           done
@@ -552,7 +565,7 @@ jobs:
             echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
           fi
 
-          for state in claude-data claude-json codex-data shell-state omx-runs-data opencode-config herdr-config herdr-worktrees cargo-home; do
+          for state in claude-data claude-json codex-data shell-state omx-runs-data opencode-config herdr-config herdr-worktrees cargo-home hermes-data; do
             archive="$RESTORE_DIR/$state.tar.gz"
             case "$state" in
               claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
@@ -564,6 +577,7 @@ jobs:
               herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
               herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
               cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
+              hermes-data) target="$RUNNER_TEMP/remote-hermes-data" ;;
             esac
 
             if [ -f "$archive" ]; then
@@ -648,6 +662,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-herdr-config:/herdr-config"
             --volume "$RUNNER_TEMP/remote-herdr-worktrees:/home/remote/.herdr/worktrees"
             --volume "$RUNNER_TEMP/remote-cargo-home:/cargo-home"
+            --volume "$RUNNER_TEMP/remote-hermes-data:/home/remote/.hermes"
           )
 
           # Expose the host Docker daemon when the runner provides its socket.
@@ -753,7 +768,7 @@ jobs:
             /home/remote/.config/opencode \
             /home/remote/.herdr/worktrees /home/remote/.codex \
             /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs \
-            /claude-data /claude-json /herdr-config /cargo-home
+            /home/remote/.hermes /claude-data /claude-json /herdr-config /cargo-home
           chown -R remote:remote /workspace /home/remote \
             /claude-data /claude-json /herdr-config /cargo-home
 
@@ -1026,6 +1041,48 @@ jobs:
 
             echo "Herdr integrations installed; start it once from the SSH shell."
           REMOTE_SETUP
+
+          log "Installing Hermes Agent for the remote user..."
+          su - remote -s /bin/bash <<'HERMES_SETUP'
+            set -Eeuo pipefail
+            export PATH="$HOME/.local/bin:$PATH"
+            mkdir -p "$HOME/.hermes" "$HOME/.hermes/logs" "$HOME/.local/bin"
+
+            if [ ! -x "$HOME/.local/bin/hermes" ]; then
+              curl -fsSL https://hermes-agent.nousresearch.com/install.sh |
+                bash -s -- --non-interactive
+            else
+              echo "Hermes Agent launcher already exists; preserving the restored installation."
+            fi
+
+            export PATH="$HOME/.local/bin:$PATH"
+            test -x "$HOME/.local/bin/hermes"
+            hermes --help >/dev/null
+            chmod 700 "$HOME/.hermes"
+            [ ! -f "$HOME/.hermes/.env" ] || chmod 600 "$HOME/.hermes/.env"
+            [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
+            echo "Hermes Agent CLI is installed and its persistent home is mounted at ~/.hermes."
+
+            # Start the gateway only after the user has configured a Hermes profile.
+            if [ -s "$HOME/.hermes/config.yaml" ]; then
+              if pgrep -u "$(id -u)" -f '[h]ermes gateway run' >/dev/null 2>&1; then
+                echo "A Hermes gateway process is already running."
+              else
+                nohup bash -c 'exec "$HOME/.local/bin/hermes" gateway run' \
+                  >> "$HOME/.hermes/logs/gateway.log" 2>&1 </dev/null &
+                echo "$!" > /run/hermes-gateway.pid
+                sleep 3
+                if kill -0 "$(cat /run/hermes-gateway.pid)" 2>/dev/null; then
+                  echo "Hermes gateway started in the background; log: ~/.hermes/logs/gateway.log"
+                else
+                  rm -f /run/hermes-gateway.pid
+                  echo "::warning::Hermes gateway did not remain running. Check ~/.hermes/logs/gateway.log and run 'hermes doctor'."
+                fi
+              fi
+            else
+              echo "Hermes CLI is ready. Gateway auto-start is deferred until ~/.hermes/config.yaml is configured."
+            fi
+          HERMES_SETUP
 
           # Ubuntu package names differ from their familiar command names.
           if command -v fdfind >/dev/null 2>&1 && [ ! -e /home/remote/.local/bin/fd ]; then
@@ -1336,6 +1393,23 @@ jobs:
               linux-remote bash -s <<'CONTAINER_CLEANUP'
           set -Eeuo pipefail
 
+          # Stop Hermes cleanly before snapshotting its SQLite/session state.
+          if [ -s /run/hermes-gateway.pid ]; then
+            HERMES_GATEWAY_PID="$(cat /run/hermes-gateway.pid)"
+            if [[ "$HERMES_GATEWAY_PID" =~ ^[0-9]+$ ]] && kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null; then
+              kill -TERM "$HERMES_GATEWAY_PID" || true
+              for _ in $(seq 1 10); do
+                kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$HERMES_GATEWAY_PID" 2>/dev/null; then
+                echo "::warning::Hermes gateway did not stop gracefully; sending SIGKILL."
+                kill -KILL "$HERMES_GATEWAY_PID" || true
+              fi
+            fi
+            rm -f /run/hermes-gateway.pid
+          fi
+
           cleanup_project_outputs() {
             local root="$1"
             [ -d "$root" ] || return 0
@@ -1392,7 +1466,7 @@ jobs:
             /home/remote/.herdr/worktrees \
             /home/remote/Projects /home/remote/.omx \
             /home/remote/.local/share/opencode /home/remote/.config/opencode \
-            /home/remote/.codex /shell-state 2>/dev/null || true
+            /home/remote/.codex /home/remote/.hermes /shell-state 2>/dev/null || true
           CONTAINER_CLEANUP
           else
             echo "Container is unavailable; attempting host-side cleanup."
@@ -1423,7 +1497,8 @@ jobs:
               "$RUNNER_TEMP/remote-shell-state" \
               "$RUNNER_TEMP/remote-herdr-config" \
               "$RUNNER_TEMP/remote-herdr-worktrees" \
-              "$RUNNER_TEMP/remote-cargo-home" || true
+              "$RUNNER_TEMP/remote-cargo-home" \
+              "$RUNNER_TEMP/remote-hermes-data" || true
           fi
 
           echo "Cleanup finished. Project sources and installed tools are retained."
@@ -1541,6 +1616,19 @@ jobs:
 
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
 
+          # The complete ~/.hermes tree contains the source installation, PM-managed
+          # runtimes, credentials, config, sessions, memories, skills, hooks and logs.
+          # Preserve it without exclusions so the next ephemeral container resumes
+          # the same Hermes installation and identity.
+          chmod 700 "$RUNNER_TEMP/remote-hermes-data"
+          if [ -f "$RUNNER_TEMP/remote-hermes-data/.env" ]; then
+            chmod 600 "$RUNNER_TEMP/remote-hermes-data/.env"
+          fi
+          if [ -f "$RUNNER_TEMP/remote-hermes-data/auth.json" ]; then
+            chmod 600 "$RUNNER_TEMP/remote-hermes-data/auth.json"
+          fi
+          snapshot_archive hermes-data "$RUNNER_TEMP/remote-hermes-data"
+
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
             "artifact_name": "linux-remote-workspace-$RUNNER_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT",
@@ -1570,6 +1658,7 @@ jobs:
               herdr-config.tar.gz \
               herdr-worktrees.tar.gz \
               cargo-home.tar.gz \
+              hermes-data.tar.gz \
               snapshot-manifest.json \
               > checksums.sha256
           )
@@ -1592,6 +1681,7 @@ jobs:
               ("OMX Madmax run data", root / "snapshot-source-omx-runs-data", root / "omx-runs-data.tar.gz"),
               ("Herdr config and session state", root / "remote-herdr-config", root / "herdr-config.tar.gz"),
               ("Cargo home", root / "remote-cargo-home", root / "cargo-home.tar.gz"),
+              ("Hermes Agent home (installation and user state)", root / "remote-hermes-data", root / "hermes-data.tar.gz"),
           ]
 
           def source_entries(directory):
@@ -1702,6 +1792,7 @@ jobs:
           cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/herdr-worktrees.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
+          cp "$RUNNER_TEMP/hermes-data.tar.gz" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/snapshot-manifest.json" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/checksums.sha256" "$UPLOAD_DIR/"
 
@@ -1785,6 +1876,7 @@ jobs:
             ${{ runner.temp }}/herdr-config.tar.gz
             ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/cargo-home.tar.gz
+            ${{ runner.temp }}/hermes-data.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
             ${{ runner.temp }}/checksums.sha256
           if-no-files-found: error
