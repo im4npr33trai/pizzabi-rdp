@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 NAME_RE = re.compile(r"[A-Za-z0-9._-]+\Z")
@@ -92,7 +93,9 @@ def source_record(source: str, root: Path, summary: Path, verified_list: Path) -
     }
 
 
-def verify_source_archive(record: dict, name: str, restore_script: Path) -> bool:
+def verify_source_archive(
+    record: dict, name: str, restore_script: Path, timeout_seconds: float
+) -> bool:
     artifact_name = str(record["manifest"].get("artifact_name", ""))
     command = [
         "bash",
@@ -109,7 +112,7 @@ def verify_source_archive(record: dict, name: str, restore_script: Path) -> bool
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-            timeout=90,
+            timeout=max(1.0, timeout_seconds),
         )
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -123,6 +126,7 @@ def carry_component(
     restore_script: Path,
     max_generation: int,
     carried: dict,
+    deadline: float,
 ) -> bool:
     candidates = [record for record in sources if name in record["names"]]
     if not candidates:
@@ -162,7 +166,11 @@ def carry_component(
             return False
         generation = previous_generation + 1
 
-    if not verify_source_archive(selected, name, restore_script):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        print(f"::warning::Carry-forward time budget exhausted before {name}; leaving it failed.")
+        return False
+    if not verify_source_archive(selected, name, restore_script, remaining):
         print(
             f"::warning::Carry-forward skipped for {name}: {selected['source']} archive "
             f"from run {selected['run_id']} failed re-verification."
@@ -176,7 +184,13 @@ def carry_component(
         expected_hash = sha256(source_archive)
         size = source_archive.stat().st_size
         with source_archive.open("rb") as src, temporary.open("wb") as dst:
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("carry-forward time budget exhausted")
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                dst.write(chunk)
             dst.flush()
             os.fsync(dst.fileno())
         copied_hash = sha256(temporary)
@@ -214,6 +228,7 @@ def main() -> int:
     parser.add_argument("--carried-forward-file", required=True, type=Path)
     parser.add_argument("--restore-script", required=True, type=Path)
     parser.add_argument("--max-generation", type=int, default=3)
+    parser.add_argument("--timeout-seconds", type=int, default=120)
     parser.add_argument("--drive-dir", type=Path, default=Path("/nonexistent"))
     parser.add_argument("--drive-summary", type=Path, default=Path("/nonexistent"))
     parser.add_argument("--drive-verified", type=Path, default=Path("/nonexistent"))
@@ -224,6 +239,9 @@ def main() -> int:
 
     if args.max_generation < 1:
         raise ValueError("--max-generation must be at least 1")
+    if args.timeout_seconds < 1:
+        raise ValueError("--timeout-seconds must be at least 1")
+    deadline = time.monotonic() + args.timeout_seconds
 
     successes = read_lines(args.successful_file)
     failures = read_lines(args.failed_file)
@@ -247,6 +265,9 @@ def main() -> int:
             continue
         if not any(name in record["names"] for record in sources):
             continue
+        if time.monotonic() >= deadline:
+            print("::warning::Carry-forward time budget exhausted; remaining components stay failed.")
+            break
         try:
             carry_component(
                 name,
@@ -255,6 +276,7 @@ def main() -> int:
                 args.restore_script,
                 args.max_generation,
                 carried,
+                deadline,
             )
         except Exception as error:  # Carry-forward is strictly best-effort.
             print(
