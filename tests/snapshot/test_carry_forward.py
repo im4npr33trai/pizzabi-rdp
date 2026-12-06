@@ -333,9 +333,9 @@ class CarryForwardTests(unittest.TestCase):
         )
         projects = current / "projects.tar.gz"
         make_archive(projects, b"independent-success")
-        success.write_text("workspace\\nprojects\\n", encoding="utf-8")
+        success.write_text("workspace\nprojects\n", encoding="utf-8")
         metadata_file = current / "carried-forward.json"
-        metadata_file.write_text(json.dumps(metadata, indent=2) + "\\n", encoding="utf-8")
+        metadata_file.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
         # Simulate a late corruption between carry-forward and manifest generation.
         (current / "workspace.tar.gz").write_bytes(b"not-a-tar-archive")
