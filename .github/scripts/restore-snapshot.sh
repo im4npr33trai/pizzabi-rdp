@@ -3,20 +3,36 @@
 # never erase existing state; replacement keeps a rollback copy until install succeeds.
 set -Eeuo pipefail
 
-RESTORE_DIR="$1"
-TARGET_ROOT="$2"
-EXPECTED_RUN_ID="${3:-}"
-EXPECTED_ARTIFACT_NAME="${4:-}"
-SUMMARY_FILE="${5:-}"
+VERIFY_ONLY=false
+if [ "$${1:-}" = "--verify-archive" ]; then
+  VERIFY_ONLY=true
+  RESTORE_DIR="$2"
+  VERIFY_NAME="$3"
+  EXPECTED_RUN_ID="$${4:-}"
+  EXPECTED_ARTIFACT_NAME="$${5:-}"
+  TARGET_ROOT=""
+  SUMMARY_FILE=""
+  VERIFIED_LIST_FILE=""
+  SKIP_LIST_FILE=""
+else
+  RESTORE_DIR="$1"
+  TARGET_ROOT="$2"
+  EXPECTED_RUN_ID="$${3:-}"
+  EXPECTED_ARTIFACT_NAME="$${4:-}"
+  SUMMARY_FILE="$${5:-}"
+  VERIFIED_LIST_FILE="$${6:-}"
+  SKIP_LIST_FILE="$${7:-}"
+fi
 [ -d "$RESTORE_DIR" ] || { echo "::error::Snapshot directory is missing."; exit 1; }
-mkdir -p "$TARGET_ROOT"
+if [ "$VERIFY_ONLY" != true ]; then mkdir -p "$TARGET_ROOT"; fi
 
 CANDIDATES=()
 HAVE_MANIFEST=false
 if [ -s "$RESTORE_DIR/snapshot-manifest.json" ]; then
   HAVE_MANIFEST=true
   [ -s "$RESTORE_DIR/checksums.sha256" ] || { echo "::error::Manifest snapshot is missing checksums.sha256."; exit 1; }
-  mapfile -t CANDIDATES < <(python3 - "$RESTORE_DIR/snapshot-manifest.json" "$EXPECTED_RUN_ID" "$EXPECTED_ARTIFACT_NAME" <<'PY'
+  if [ "$VERIFY_ONLY" != true ]; then
+    mapfile -t CANDIDATES < <(python3 - "$RESTORE_DIR/snapshot-manifest.json" "$EXPECTED_RUN_ID" "$EXPECTED_ARTIFACT_NAME" <<'PY'
 import json, re, sys
 path, expected_run, expected_artifact = sys.argv[1:4]
 with open(path, encoding="utf-8") as f:
@@ -31,15 +47,25 @@ if not isinstance(names, list):
 seen = set()
 for name in names:
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
-        raise SystemExit(f"Invalid archive name in manifest: {name!r}")
+        raise SystemExit("Invalid archive name in manifest")
     if name in seen:
-        raise SystemExit(f"Duplicate archive name in manifest: {name}")
+        raise SystemExit("Duplicate archive name in manifest")
     seen.add(name)
     print(name)
 print(f"Snapshot manifest verified; successful components={len(names)}.", file=sys.stderr)
 PY
 )
+  else
+    if ! [[ "$VERIFY_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      echo "Archive name is invalid." >&2
+      exit 1
+    fi
+  fi
 else
+  if [ "$VERIFY_ONLY" = true ]; then
+    echo "Snapshot manifest is missing; refusing carry-forward from a legacy snapshot." >&2
+    exit 1
+  fi
   echo "Legacy snapshot (no manifest): considering archives present."
   shopt -s nullglob
   for archive in "$RESTORE_DIR"/*.tar.gz; do
@@ -71,51 +97,88 @@ if digest.hexdigest() != expected:
 PY
 }
 
-if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "manifest" "$RESTORE_DIR/snapshot-manifest.json" "snapshot-manifest.json"; then
-  echo "::error::Snapshot manifest checksum is missing or invalid."
-  exit 1
-fi
-
-safe_extract() {
-  python3 - "$1" "$2" <<'PY'
+# One shared archive validator is used by both normal restore and carry-forward
+# verification. Verify-only mode scans without extracting or modifying state.
+validate_archive() {
+  python3 - "$1" "$${2:-}" <<'PY'
 import posixpath, sys, tarfile
 from pathlib import PurePosixPath
 archive, destination = sys.argv[1:3]
-seen = set()
 try:
     with tarfile.open(archive, "r:gz") as tf:
         members = tf.getmembers()
+        seen = set()
         for member in members:
             name = member.name
             if name.startswith("/") or PurePosixPath(name).is_absolute():
-                raise ValueError(f"absolute member path: {name}")
+                raise ValueError("absolute member path")
             normalized = posixpath.normpath(name)
             if normalized == ".." or normalized.startswith("../"):
-                raise ValueError(f"path traversal member: {name}")
+                raise ValueError("path traversal member")
             if normalized in seen:
-                raise ValueError(f"duplicate member path: {name}")
+                raise ValueError("duplicate member path")
             seen.add(normalized)
             if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-                raise ValueError(f"unsupported special member: {name}")
+                raise ValueError("unsupported special member")
             if member.issym():
                 target = member.linkname
                 resolved = posixpath.normpath(posixpath.join(posixpath.dirname(normalized), target))
                 if target.startswith("/") or resolved == ".." or resolved.startswith("../"):
-                    raise ValueError(f"unsafe symlink: {name} -> {target}")
+                    raise ValueError("unsafe symlink target")
             if member.islnk():
                 target = posixpath.normpath(member.linkname)
                 if member.linkname.startswith("/") or target == ".." or target.startswith("../"):
-                    raise ValueError(f"unsafe hardlink: {name} -> {member.linkname}")
-        tf.extractall(destination, members=members, filter="data")
+                    raise ValueError("unsafe hardlink target")
+        if destination:
+            tf.extractall(destination, members=members, filter="data")
 except Exception as error:
-    print(f"Unsafe or unreadable archive: {type(error).__name__}: {error}", file=sys.stderr)
+    print(f"Unsafe or unreadable archive: {type(error).__name__}", file=sys.stderr)
     raise SystemExit(1)
 PY
 }
 
+if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "manifest" "$RESTORE_DIR/snapshot-manifest.json" "snapshot-manifest.json"; then
+  if [ "$VERIFY_ONLY" = true ]; then echo "Manifest checksum verification failed." >&2; else echo "::error::Snapshot manifest checksum is missing or invalid."; fi
+  exit 1
+fi
+
+if [ "$VERIFY_ONLY" = true ]; then
+  python3 - "$RESTORE_DIR/snapshot-manifest.json" "$EXPECTED_RUN_ID" "$EXPECTED_ARTIFACT_NAME" "$VERIFY_NAME" <<'PY'
+import json, re, sys
+path, expected_run, expected_artifact, wanted = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    manifest = json.load(handle)
+if expected_run and str(manifest.get("run_id", "")) != expected_run:
+    raise SystemExit("Source run ID mismatch")
+if expected_artifact and str(manifest.get("artifact_name", "")) != expected_artifact:
+    raise SystemExit("Source artifact name mismatch")
+names = manifest.get("successful_archives")
+if not isinstance(names, list) or wanted not in names:
+    raise SystemExit("Archive is not a successful component in the source manifest")
+if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name) for name in names):
+    raise SystemExit("Source manifest contains an invalid archive name")
+PY
+  archive="$RESTORE_DIR/$VERIFY_NAME.tar.gz"
+  [ -s "$archive" ] || { echo "Source archive is missing." >&2; exit 1; }
+  verify_checksum "$VERIFY_NAME" "$archive" "$VERIFY_NAME.tar.gz"
+  tar -tzf "$archive" >/dev/null
+  validate_archive "$archive"
+  exit 0
+fi
+
+safe_extract() { validate_archive "$1" "$2"; }
+
 RESTORED=0
 SKIPPED=0
-for name in "${CANDIDATES[@]}"; do
+CONSIDERED=0
+RESTORED_ARCHIVES=()
+declare -A SKIP_NAMES=()
+if [ -n "$SKIP_LIST_FILE" ] && [ -f "$SKIP_LIST_FILE" ]; then
+  while IFS= read -r skip_name; do
+    [ -n "$skip_name" ] && SKIP_NAMES["$skip_name"]=1
+  done < "$SKIP_LIST_FILE"
+fi
+for name in "$${CANDIDATES[@]}"; do
   case "$name" in
     workspace) target_name=remote-workspace ;;
     projects) target_name=remote-projects ;;
@@ -134,6 +197,11 @@ for name in "${CANDIDATES[@]}"; do
     *) echo "::warning::SKIP unknown component: $name"; SKIPPED=$((SKIPPED+1)); continue ;;
   esac
 
+  if [ -n "$${SKIP_NAMES[$name]:-}" ]; then
+    echo "Already restored from preferred source; not replacing $name."
+    continue
+  fi
+  CONSIDERED=$((CONSIDERED+1))
   archive="$RESTORE_DIR/$name.tar.gz"
   if [ ! -s "$archive" ]; then
     echo "::warning::SKIP $name: archive missing; existing state kept."
@@ -172,6 +240,7 @@ for name in "${CANDIDATES[@]}"; do
     fi
     rm -rf "$stage"
     RESTORED=$((RESTORED+1))
+    RESTORED_ARCHIVES+=("$name")
     echo "Restored $name."
   else
     if [ "$had_old" = true ] && [ ! -e "$target" ]; then
@@ -185,9 +254,16 @@ done
 
 echo "Restore summary: restored=$RESTORED skipped=$SKIPPED"
 if [ -n "$SUMMARY_FILE" ]; then
-  printf 'restored=%s\\nskipped=%s\\n' "$RESTORED" "$SKIPPED" > "$SUMMARY_FILE"
+  printf 'run_id=%s\nrestored=%s\nskipped=%s\n' "$EXPECTED_RUN_ID" "$RESTORED" "$SKIPPED" > "$SUMMARY_FILE"
+fi
+if [ -n "$VERIFIED_LIST_FILE" ]; then
+  printf '%s\n' "$${RESTORED_ARCHIVES[@]}" > "$VERIFIED_LIST_FILE"
 fi
 if [ "$RESTORED" -eq 0 ]; then
+  if [ "$CONSIDERED" -eq 0 ] && [ "$${#SKIP_NAMES[@]}" -gt 0 ]; then
+    echo "No additional components required restore; all artifact components were already restored from the preferred source."
+    exit 0
+  fi
   echo "::error::No archive from the selected snapshot could be restored."
   exit 1
 fi
