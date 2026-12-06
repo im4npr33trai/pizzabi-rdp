@@ -161,6 +161,37 @@ class CarryForwardTests(unittest.TestCase):
         self.assertEqual(metadata["workspace"]["original_run_id"], "10")
         self.assertEqual(metadata["workspace"]["generation"], 1)
         self.assertEqual(metadata["workspace"]["sha256"], digest(current / "workspace.tar.gz"))
+
+        metadata_file = current / "carried-forward.json"
+        subprocess.run(
+            ["python3", str(BUILD_MANIFEST),
+             "--dir", str(current),
+             "--runner-id", "test-runner",
+             "--run-id", "100",
+             "--run-number", "100",
+             "--run-attempt", "1",
+             "--artifact-name", "artifact-100",
+             "--sha", "deadbeef",
+             "--ref", "refs/heads/test",
+             "--ok", *success.read_text().splitlines(),
+             "--failed", *failed.read_text().splitlines(),
+             "--carried-forward-file", str(metadata_file)],
+            check=True, text=True, capture_output=True,
+        )
+        manifest = json.loads((current / "snapshot-manifest.json").read_text())
+        self.assertEqual(manifest["successful_archives"], ["workspace"])
+        self.assertEqual(manifest["failed_archives"], [
+            "workspace (staging failed) (carried forward)"
+        ])
+        self.assertEqual(
+            manifest["carried_forward"]["workspace"]["sha256"],
+            digest(current / "workspace.tar.gz"),
+        )
+        checksum_lines = (current / "checksums.sha256").read_text().splitlines()
+        self.assertIn(
+            f"{digest(current / 'workspace.tar.gz')}  workspace.tar.gz",
+            checksum_lines,
+        )
         self.assertIn("::warning::Carry-forward candidate for workspace copied", output)
 
     def test_02_artifact_archive_is_carried_when_drive_absent(self):
