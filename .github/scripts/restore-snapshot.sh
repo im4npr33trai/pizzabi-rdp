@@ -7,6 +7,7 @@ RESTORE_DIR="$1"
 TARGET_ROOT="$2"
 EXPECTED_RUN_ID="${3:-}"
 EXPECTED_ARTIFACT_NAME="${4:-}"
+SUMMARY_FILE="${5:-}"
 [ -d "$RESTORE_DIR" ] || { echo "::error::Snapshot directory is missing."; exit 1; }
 mkdir -p "$TARGET_ROOT"
 
@@ -183,6 +184,9 @@ for name in "${CANDIDATES[@]}"; do
 done
 
 echo "Restore summary: restored=$RESTORED skipped=$SKIPPED"
+if [ -n "$SUMMARY_FILE" ]; then
+  printf 'restored=%s\\nskipped=%s\\n' "$RESTORED" "$SKIPPED" > "$SUMMARY_FILE"
+fi
 if [ "$RESTORED" -eq 0 ]; then
   echo "::error::No archive from the selected snapshot could be restored."
   exit 1
