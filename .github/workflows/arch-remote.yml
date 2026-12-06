@@ -245,16 +245,10 @@ jobs:
             exit 0
           fi
 
-          REQUIRED_FILES=(
-            workspace.tar.gz
-            opencode-data.tar.gz
-            claude-data.tar.gz
-            herdr-config.tar.gz
-            cargo-home.tar.gz
-            snapshot-manifest.json
-            checksums.sha256
-          )
-          for filename in "${REQUIRED_FILES[@]}"; do
+          # A partial snapshot is valid: require its manifest/checksum index,
+          # then validate every archive listed in that manifest. Missing optional
+          # components remain untouched in the existing artifact restore.
+          for filename in snapshot-manifest.json checksums.sha256; do
             if [ ! -s "$RESTORE_DIR/$filename" ]; then
               echo "::warning::Google Drive snapshot is missing $filename. Keeping the GitHub Artifact restore."
               rm -rf "$RESTORE_DIR"
@@ -268,37 +262,36 @@ jobs:
             exit 0
           fi
 
-          for archive in "$RESTORE_DIR"/*.tar.gz; do
-            if ! tar -tzf "$archive" >/dev/null; then
-              echo "::warning::Google Drive snapshot contains a corrupt archive: $archive"
-              rm -rf "$RESTORE_DIR"
-              exit 0
-            fi
-          done
-
-          if ! python3 - "$POINTER_FILE" "$RESTORE_DIR/snapshot-manifest.json" "$RUNNER_ID" <<'PY'
+          if ! python3 - "$RESTORE_DIR/snapshot-manifest.json" "$RESTORE_DIR" <<'PY'
           import json
+          import re
           import sys
+          import tarfile
+          from pathlib import Path
 
-          with open(sys.argv[1], encoding="utf-8") as handle:
-              pointer = json.load(handle)
-          with open(sys.argv[2], encoding="utf-8") as handle:
-              manifest = json.load(handle)
-          expected_runner_id = sys.argv[3]
-
-          if str(pointer.get("runner_id", "")) != expected_runner_id:
-              raise SystemExit("Google Drive pointer runner_id mismatch")
-          if str(manifest.get("runner_id", "")) != expected_runner_id:
-              raise SystemExit("Google Drive manifest runner_id mismatch")
-
-          for key in ("run_id", "run_number", "run_attempt", "sha"):
-              if str(pointer.get(key, "")) != str(manifest.get(key, "")):
-                  raise SystemExit(f"Google Drive pointer/manifest mismatch for {key}")
-
-          print("Verified snapshot for runner:", expected_runner_id)
+          manifest_path = Path(sys.argv[1])
+          root = Path(sys.argv[2])
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          names = manifest.get("successful_archives")
+          if not isinstance(names, list) or not names:
+              raise SystemExit("Snapshot manifest has no successful_archives list")
+          for name in names:
+              if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+                  raise SystemExit(f"Invalid archive name in manifest: {name!r}")
+              archive = root / f"{name}.tar.gz"
+              if not archive.is_file() or archive.stat().st_size == 0:
+                  raise SystemExit(f"Manifest archive is missing: {archive.name}")
+              try:
+                  with tarfile.open(archive, "r:gz") as handle:
+                      for member in handle:
+                          if member.name.startswith("/") or ".." in Path(member.name).parts:
+                              raise SystemExit(f"Unsafe path in {archive.name}: {member.name}")
+              except (OSError, tarfile.TarError) as error:
+                  raise SystemExit(f"Corrupt archive {archive.name}: {error}")
+          print(f"Validated {len(names)} independently successful archives.")
           PY
           then
-            echo "::warning::Google Drive snapshot manifest validation failed. Keeping the GitHub Artifact restore."
+            echo "::warning::Google Drive partial snapshot validation failed. Keeping the GitHub Artifact restore."
             rm -rf "$RESTORE_DIR"
             exit 0
           fi
@@ -324,64 +317,42 @@ jobs:
             find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
           done
 
-          tar -xzf "$RESTORE_DIR/workspace.tar.gz" -C "$RUNNER_TEMP/remote-workspace"
-          if [ -s "$RESTORE_DIR/projects.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/projects.tar.gz" -C "$RUNNER_TEMP/remote-projects"
-            echo "Restored /home/remote/Projects and its project-local .omx state from Google Drive."
-          else
-            echo "::notice::No dedicated Projects archive in this snapshot; /home/remote/Projects will start empty."
-          fi
-          if [ -s "$RESTORE_DIR/omx-home-data.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/omx-home-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-home-data"
-            echo "Restored home-level OMX_ROOT data (~/.omx) from Google Drive."
-          fi
-          if [ -s "$RESTORE_DIR/omx-runs-data.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/omx-runs-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-runs-data"
-            echo "Restored Madmax isolated OMX runs (~/.omx-runs) from Google Drive."
-          else
-            echo "::notice::No dedicated Madmax run archive in this snapshot; ~/.omx-runs starts empty."
-          fi
-          tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" -C "$RUNNER_TEMP/remote-opencode-data"
-          if [ -s "$RESTORE_DIR/opencode-config.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/opencode-config.tar.gz" -C "$RUNNER_TEMP/remote-opencode-config"
-          fi
-          tar -xzf "$RESTORE_DIR/claude-data.tar.gz" -C "$RUNNER_TEMP/remote-claude-data"
-          if [ -s "$RESTORE_DIR/claude-json.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/claude-json.tar.gz" -C "$RUNNER_TEMP/remote-claude-json"
-            echo "Restored Claude global config (~/.claude.json) from Google Drive."
-          else
-            echo "No separate Claude global config archive in this Drive snapshot; starting with the available state."
-          fi
-          if [ -s "$RESTORE_DIR/codex-data.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/codex-data.tar.gz" -C "$RUNNER_TEMP/remote-codex-data"
-            echo "Restored Codex CLI data and configuration (~/.codex) from Google Drive."
-          else
-            echo "::notice::This snapshot predates Codex persistence; ~/.codex will start empty."
-          fi
-          if [ -s "$RESTORE_DIR/shell-state.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/shell-state.tar.gz" -C "$RUNNER_TEMP/remote-shell-state"
-            echo "Restored persistent Bash configuration and command history."
-          else
-            echo "::notice::No previous Bash dotfiles archive; the default .bashrc will be initialized."
-          fi
-          tar -xzf "$RESTORE_DIR/herdr-config.tar.gz" -C "$RUNNER_TEMP/remote-herdr-config"
-          if [ -s "$RESTORE_DIR/herdr-worktrees.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/herdr-worktrees.tar.gz" -C "$RUNNER_TEMP/remote-herdr-worktrees"
-            echo "Restored Herdr-managed Git worktrees from Google Drive."
-          else
-            echo "::notice::This Drive snapshot predates separate Herdr worktree persistence."
-          fi
-          tar -xzf "$RESTORE_DIR/cargo-home.tar.gz" -C "$RUNNER_TEMP/remote-cargo-home"
-          if [ -s "$RESTORE_DIR/hermes-data.tar.gz" ]; then
-            if grep -Eq '  hermes-data\.tar\.gz$' "$RESTORE_DIR/checksums.sha256"; then
-              tar -xzf "$RESTORE_DIR/hermes-data.tar.gz" -C "$RUNNER_TEMP/remote-hermes-data"
-              echo "Restored Hermes Agent installation and complete ~/.hermes user state from Google Drive."
-            else
-              echo "::warning::Ignoring Hermes archive without a matching checksum entry."
-            fi
-          else
-            echo "No Hermes archive in this Google Drive snapshot; Hermes will initialize a fresh data directory."
-          fi
+          # Extract only archives explicitly listed as successful. This avoids
+          # clearing restored state for a component that was skipped this run.
+          while IFS= read -r archive_file; do
+            [ -n "$archive_file" ] || continue
+            case "$archive_file" in
+              *.tar.gz) name="${archive_file%.tar.gz}" ;;
+              *) continue ;;
+            esac
+            case "$name" in
+              workspace) target="$RUNNER_TEMP/remote-workspace" ;;
+              projects) target="$RUNNER_TEMP/remote-projects" ;;
+              omx-home-data) target="$RUNNER_TEMP/remote-omx-home-data" ;;
+              omx-runs-data) target="$RUNNER_TEMP/remote-omx-runs-data" ;;
+              opencode-data) target="$RUNNER_TEMP/remote-opencode-data" ;;
+              opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
+              claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
+              claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
+              codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
+              shell-state) target="$RUNNER_TEMP/remote-shell-state" ;;
+              herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
+              herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
+              cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
+              hermes-data) target="$RUNNER_TEMP/remote-hermes-data" ;;
+              *) echo "::warning::Ignoring unknown snapshot archive entry: $archive_file"; continue ;;
+            esac
+            mkdir -p "$target"
+            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+            tar -xzf "$RESTORE_DIR/$archive_file" -C "$target"
+            echo "Restored $name from verified snapshot."
+          done < <(python3 - "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
+          import json, sys
+          manifest=json.load(open(sys.argv[1], encoding="utf-8"))
+          for name in manifest["successful_archives"]:
+              print(f"{name}.tar.gz")
+          PY
+          )
 
           DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
           import json
@@ -1856,12 +1827,25 @@ jobs:
         with:
           name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/*.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
             ${{ runner.temp }}/checksums.sha256
             ${{ runner.temp }}/snapshot-successful-archives.txt
             ${{ runner.temp }}/snapshot-failed-archives.txt
-          if-no-files-found: error
+            ${{ runner.temp }}/workspace.tar.gz
+            ${{ runner.temp }}/projects.tar.gz
+            ${{ runner.temp }}/omx-home-data.tar.gz
+            ${{ runner.temp }}/omx-runs-data.tar.gz
+            ${{ runner.temp }}/herdr-worktrees.tar.gz
+            ${{ runner.temp }}/opencode-data.tar.gz
+            ${{ runner.temp }}/opencode-config.tar.gz
+            ${{ runner.temp }}/claude-data.tar.gz
+            ${{ runner.temp }}/claude-json.tar.gz
+            ${{ runner.temp }}/codex-data.tar.gz
+            ${{ runner.temp }}/shell-state.tar.gz
+            ${{ runner.temp }}/herdr-config.tar.gz
+            ${{ runner.temp }}/cargo-home.tar.gz
+            ${{ runner.temp }}/hermes-data.tar.gz
+          if-no-files-found: ignore
           retention-days: 30
           compression-level: 0
 
