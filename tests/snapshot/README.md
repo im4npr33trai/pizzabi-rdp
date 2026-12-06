@@ -6,26 +6,26 @@ credentials.
 
 Run from the repository root:
 
-\`\`\`bash
+```bash
 python3 -m unittest discover -s tests/snapshot -v
-\`\`\`
+```
 
 Run syntax checks for the snapshot shell scripts:
 
-\`\`\`bash
+```bash
 bash -n .github/scripts/restore-snapshot.sh
 bash -n .github/scripts/quiesce-writers.sh
-\`\`\`
+```
 
 Compile all snapshot Python helpers and tests:
 
-\`\`\`bash
-python3 -m py_compile \\
-  .github/scripts/audit_archive.py \\
-  .github/scripts/build_manifest.py \\
-  .github/scripts/carry_forward.py \\
+```bash
+python3 -m py_compile \
+  .github/scripts/audit_archive.py \
+  .github/scripts/build_manifest.py \
+  .github/scripts/carry_forward.py \
   tests/snapshot/test_carry_forward.py
-\`\`\`
+```
 
 The suite covers Drive and artifact sources, newest-run selection, checksum and
 archive-path rejection, missing-source exclusions, generation limits and
