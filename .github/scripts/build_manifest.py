@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Re-verify successful archives and write the snapshot manifest and checksum index."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import tarfile
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def readable(path):
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        with tarfile.open(path, "r:gz") as archive:
+            for _ in archive:
+                pass
+        return True
+    except (OSError, tarfile.TarError):
+        return False
+
+def atomic_write(path, content):
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--dir", required=True)
+parser.add_argument("--runner-id", required=True)
+parser.add_argument("--run-id", required=True)
+parser.add_argument("--run-number", required=True)
+parser.add_argument("--run-attempt", required=True)
+parser.add_argument("--artifact-name", required=True)
+parser.add_argument("--sha", required=True)
+parser.add_argument("--ref", required=True)
+parser.add_argument("--ok", nargs="*", default=[])
+parser.add_argument("--failed", nargs="*", default=[])
+args = parser.parse_args()
+
+root = Path(args.dir)
+root.mkdir(parents=True, exist_ok=True)
+good = []
+bad = list(args.failed)
+seen = set()
+for name in args.ok:
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in seen:
+        bad.append(f"{name} (invalid or duplicate component name)")
+        continue
+    seen.add(name)
+    archive = root / f"{name}.tar.gz"
+    if readable(archive):
+        good.append(name)
+    else:
+        bad.append(f"{name} (manifest revalidation failed)")
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+manifest = {
+    "artifact_name": args.artifact_name,
+    "runner_id": args.runner_id,
+    "run_id": args.run_id,
+    "run_number": args.run_number,
+    "run_attempt": args.run_attempt,
+    "sha": args.sha,
+    "ref": args.ref,
+    "created_at": datetime.now(timezone.utc).isoformat(),
+    "successful_archives": good,
+    "failed_archives": bad,
+}
+manifest_path = root / "snapshot-manifest.json"
+atomic_write(manifest_path, json.dumps(manifest, indent=2) + "\n")
+atomic_write(root / "snapshot-successful-archives.txt",
+             "".join(f"{name}\n" for name in good))
+atomic_write(root / "snapshot-failed-archives.txt",
+             "".join(f"{name}\n" for name in bad))
+
+checksums = [f"{sha256(manifest_path)}  snapshot-manifest.json"]
+for name in good:
+    archive = root / f"{name}.tar.gz"
+    checksums.append(f"{sha256(archive)}  {archive.name}")
+atomic_write(root / "checksums.sha256", "\n".join(checksums) + "\n")
+
+print(f"Snapshot manifest: successful={len(good)} failed={len(bad)}")
+print("Only archives in snapshot-successful-archives.txt are eligible for publishing.")
