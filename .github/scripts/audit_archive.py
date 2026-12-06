@@ -20,7 +20,7 @@ def excluded(relative, patterns):
     parts = relative.split("/")
     for pattern in patterns:
         if "/" in pattern:
-            if f"/{pattern}/" in f"/{relative}/":
+            if fnmatch.fnmatch(relative, pattern):
                 return True
         elif any(fnmatch.fnmatch(part, pattern) for part in parts):
             return True
