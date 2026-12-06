@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,10 +23,15 @@ ELIGIBLE_REASONS = {
 }
 
 
-def sha256(path: Path) -> str:
+def sha256(path: Path, deadline: float | None = None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("carry-forward time budget exhausted while hashing")
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -181,7 +185,7 @@ def carry_component(
     destination = snapshot_dir / f"{name}.tar.gz"
     temporary = snapshot_dir / f".{name}.carry-forward.tmp"
     try:
-        expected_hash = sha256(source_archive)
+        expected_hash = sha256(source_archive, deadline)
         size = source_archive.stat().st_size
         with source_archive.open("rb") as src, temporary.open("wb") as dst:
             while True:
@@ -193,9 +197,11 @@ def carry_component(
                 dst.write(chunk)
             dst.flush()
             os.fsync(dst.fileno())
-        copied_hash = sha256(temporary)
+        copied_hash = sha256(temporary, deadline)
         if copied_hash != expected_hash:
             raise OSError("copied archive checksum mismatch")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("carry-forward time budget exhausted before promotion")
         os.replace(temporary, destination)
     except OSError as error:
         temporary.unlink(missing_ok=True)
