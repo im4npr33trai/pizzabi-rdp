@@ -4,6 +4,7 @@ module.exports = async function selectPreviousRunnerArtifact({ github, context, 
   const mode = process.env.RESTORE_MODE;
   const runnerId = process.env.RUNNER_ID;
   const driveRestored = process.env.DRIVE_RESTORED === "true";
+  const driveRestoreIncomplete = process.env.DRIVE_RESTORE_INCOMPLETE === "true";
   const driveRunId = Number(process.env.DRIVE_RESTORED_RUN_ID || 0);
   const currentRepository = context.repo.owner + "/" + context.repo.repo;
   const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
@@ -135,7 +136,9 @@ module.exports = async function selectPreviousRunnerArtifact({ github, context, 
   
   if (newest) {
     const isNewerThanDrive =
-      !driveRestored || Number(newest.run.id) > driveRunId;
+      !driveRestored ||
+      Number(newest.run.id) > driveRunId ||
+      (driveRestoreIncomplete && Number(newest.run.id) === driveRunId);
   
     if (isNewerThanDrive) {
       selectArtifact(
@@ -156,7 +159,9 @@ module.exports = async function selectPreviousRunnerArtifact({ github, context, 
   if (driveRestored) {
     clearArtifactSelection();
     core.notice(
-      "Verified Google Drive snapshot is current; no newer matching runner artifact exists."
+      driveRestoreIncomplete
+        ? "Google Drive restore was partial; no matching artifact for that run is available. Keeping the successfully restored Drive components."
+        : "Verified Google Drive snapshot is current; no newer matching runner artifact exists."
     );
     return;
   }
