@@ -1,0 +1,12 @@
+# Single source of truth for workspace, projects and Herdr worktree exclusions.
+# One pattern per line; slash patterns match a path sequence.
+target
+node_modules
+.next
+.turbo
+.vite
+dist
+build
+out
+.vercel/output
+*.tsbuildinfo
