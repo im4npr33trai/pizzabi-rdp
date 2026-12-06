@@ -1,0 +1,55 @@
+name: Snapshot Persistence Tests
+
+on:
+  push:
+    branches:
+      - "**"
+    paths:
+      - ".github/scripts/**"
+      - "tests/snapshot/**"
+      - ".github/workflows/snapshot-tests.yml"
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - "tests/snapshot/**"
+      - ".github/workflows/snapshot-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot-tests:
+    name: Snapshot helper tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked=0
+          while IFS= read -r -d '' script; do
+            bash -n "$script"
+            echo "bash -n OK: $script"
+            checked=$((checked + 1))
+          done < <(find . -type f -name '*.sh' -not -path './.git/*' -print0)
+          echo "Checked $checked shell scripts."
+
+      - name: Compile Python scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked=0
+          while IFS= read -r -d '' script; do
+            python3 -m py_compile "$script"
+            echo "py_compile OK: $script"
+            checked=$((checked + 1))
+          done < <(find . -type f -name '*.py' -not -path './.git/*' -print0)
+          echo "Compiled $checked Python scripts."
+
+      - name: Run isolated snapshot carry-forward tests
+        run: python3 -m unittest discover -s tests/snapshot -p 'test_*.py' -v
