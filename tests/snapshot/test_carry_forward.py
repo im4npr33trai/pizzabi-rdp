@@ -325,5 +325,43 @@ class CarryForwardTests(unittest.TestCase):
         self.assertEqual(verified.read_text(encoding="utf-8"), "\n")
 
 
+    def test_12_manifest_revalidation_removes_a_failed_carry_claim(self):
+        drive = self.drive_source("80", b"carry-before-final-validation")
+        current = self.root / "run-111"
+        success, failed, metadata, _ = self.run_carry(
+            current, "workspace (staging failed)", drive=drive
+        )
+        projects = current / "projects.tar.gz"
+        make_archive(projects, b"independent-success")
+        success.write_text("workspace\\nprojects\\n", encoding="utf-8")
+        metadata_file = current / "carried-forward.json"
+        metadata_file.write_text(json.dumps(metadata, indent=2) + "\\n", encoding="utf-8")
+
+        # Simulate a late corruption between carry-forward and manifest generation.
+        (current / "workspace.tar.gz").write_bytes(b"not-a-tar-archive")
+        result = subprocess.run(
+            ["python3", str(BUILD_MANIFEST),
+             "--dir", str(current),
+             "--runner-id", "test-runner",
+             "--run-id", "111",
+             "--run-number", "111",
+             "--run-attempt", "1",
+             "--artifact-name", "artifact-111",
+             "--sha", "deadbeef",
+             "--ref", "refs/heads/test",
+             "--ok", "workspace", "projects",
+             "--failed", *failed.read_text().splitlines(),
+             "--carried-forward-file", str(metadata_file)],
+            check=True, text=True, capture_output=True,
+        )
+        manifest = json.loads((current / "snapshot-manifest.json").read_text())
+        self.assertEqual(manifest["successful_archives"], ["projects"])
+        self.assertEqual(manifest["carried_forward"], {})
+        self.assertIn("workspace (staging failed)", manifest["failed_archives"])
+        self.assertIn("workspace (manifest revalidation failed)", manifest["failed_archives"])
+        self.assertNotIn(" (carried forward)", " ".join(manifest["failed_archives"]))
+        self.assertFalse((current / "workspace.tar.gz").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
