@@ -1361,7 +1361,7 @@ jobs:
             shift 2
             local output="$RUNNER_TEMP/$name.tar.gz"
             local temporary="$output.tmp"
-            local started attempt staged_source="$source_dir" rc
+            local started attempt staged_source="$source_dir" rc remaining
             local exclusions_file=/dev/null
             local stage_attempts=3
             local -a TAR_EXCLUDES=()
@@ -1407,8 +1407,11 @@ jobs:
                 local staged=false
                 for attempt in $(seq 1 "$stage_attempts"); do
                   find "$staged_source" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || true
+                  remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
+                  [ "$remaining" -gt 0 ] || break
                   rc=0
-                  rsync -aH "${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
+                  timeout --signal=TERM --kill-after=5s "${remaining}s" \
+                    rsync -aH "${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
                   if [ "$rc" -eq 0 ]; then
                     staged=true
                     break
@@ -1429,7 +1432,11 @@ jobs:
             local validated=false
             for attempt in 1 2 3; do
               rm -f "$temporary"
-              if tar "${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
+              remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
+              [ "$remaining" -gt 0 ] || break
+              if timeout --signal=TERM --kill-after=5s "${remaining}s" \
+                   tar "${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
+                 timeout --signal=TERM --kill-after=5s "${remaining}s" \
                    "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
                 if python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
                   --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
