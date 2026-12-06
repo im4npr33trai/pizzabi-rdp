@@ -1412,17 +1412,20 @@ jobs:
 
             started="$(date +%s)"
             rm -f "$output" "$temporary"
-            if [ "$(date +%s)" -ge "$SNAPSHOT_DEADLINE" ]; then
-              echo "::warning::Skipping $name: snapshot time budget exhausted."
-              FAILED_ARCHIVES+=("$name (time budget)")
-              return 0
-            fi
 
             echo "::group::Snapshot $name"
             echo "Source directory: $source_dir"
+            # Missing sources must never be classified as time-budget failures:
+            # only transient snapshot failures may inherit an older archive.
             if [ ! -d "$source_dir" ]; then
               echo "::warning::Skipping $name: source directory is missing."
               FAILED_ARCHIVES+=("$name (missing source)")
+              echo "::endgroup::"
+              return 0
+            fi
+            if [ "$(date +%s)" -ge "$SNAPSHOT_DEADLINE" ]; then
+              echo "::warning::Skipping $name: snapshot time budget exhausted."
+              FAILED_ARCHIVES+=("$name (time budget)")
               echo "::endgroup::"
               return 0
             fi
