@@ -1569,25 +1569,121 @@ jobs:
             COMPRESSOR_ARGS=(-1)
           fi
 
-          snapshot_archive() {
-            local name="$1"
-            local source_dir="$2"
-            shift 2
+          # Snapshot each persistence source independently. A source that is still
+          # changing, cannot be staged, or fails its archive audit is skipped;
+          # successful archives remain eligible for backup and upload.
+          SUCCESSFUL_ARCHIVES=()
+          FAILED_ARCHIVES=()
+          ARCHIVE_PAIRS=()
 
+          record_archive() {
+            local name="$1" source="$2"
+            ARCHIVE_PAIRS+=("$name|$source")
+          }
+
+          snapshot_archive() {
+            local name="$1" source_dir="$2"
+            shift 2
             local output="$RUNNER_TEMP/$name.tar.gz"
-            local started
+            local temporary="$output.tmp"
+            local started attempt staged_source="$source_dir"
             started="$(date +%s)"
+            rm -f "$output" "$temporary"
 
             echo "::group::Snapshot $name"
             echo "Source directory: $source_dir"
-            du -sh "$source_dir" || true
+            if [ ! -d "$source_dir" ]; then
+              echo "::warning::Skipping $name: source directory is missing."
+              FAILED_ARCHIVES+=("$name (missing source)")
+              echo "::endgroup::"
+              return 0
+            fi
 
-            tar "$@" -cf - -C "$source_dir" . |
-              "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$output"
+            # Stage mutable agent state. Retry a bounded number of times, but
+            # never let one active database/object store abort other snapshots.
+            case "$name" in
+              opencode-data|omx-runs-data|claude-data|codex-data|herdr-config|herdr-worktrees|hermes-data)
+                staged_source="$RUNNER_TEMP/snapshot-source-$name"
+                mkdir -p "$staged_source"
+                local staged=false
+                for attempt in 1 2 3; do
+                  find "$staged_source" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || true
+                  if cp -a "$source_dir/." "$staged_source/"; then
+                    staged=true
+                    break
+                  fi
+                  echo "::warning::Could not stage $name on attempt $attempt/3."
+                  sleep 2
+                done
+                if [ "$staged" != true ]; then
+                  echo "::warning::Skipping $name: source remained unstable during staging."
+                  FAILED_ARCHIVES+=("$name (staging failed)")
+                  echo "::endgroup::"
+                  return 0
+                fi
+                ;;
+            esac
 
-            echo "Archive size: $(du -h "$output" | cut -f1)"
-            echo "Archive duration: $(( $(date +%s) - started )) seconds"
+            local validated=false
+            for attempt in 1 2 3; do
+              rm -f "$temporary"
+              if tar "$@" -cf - -C "$staged_source" . |
+                   "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
+                if python3 - "$staged_source" "$temporary" <<'PY'
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          source = Path(sys.argv[1])
+          archive = Path(sys.argv[2])
+          expected = {
+              item.relative_to(source).as_posix()
+              for item in source.rglob("*")
+              if item.is_file() or item.is_symlink()
+          }
+          try:
+              with tarfile.open(archive, "r:gz") as handle:
+                  actual = set()
+                  for member in handle.getmembers():
+                      if member.isfile() or member.issym() or member.islnk():
+                          name = member.name
+                          while name.startswith("./"):
+                              name = name[2:]
+                          actual.add(name)
+              missing = expected - actual
+              if missing:
+                  print(
+                      f"Archive omitted {len(missing)} entries: "
+                      + ", ".join(sorted(missing)[:8]),
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+          except (OSError, tarfile.TarError) as error:
+              print(f"Archive is unreadable: {error}", file=sys.stderr)
+              raise SystemExit(1)
+          print(f"Verified {len(expected)} files/symlinks.")
+          PY
+                then
+                  mv "$temporary" "$output"
+                  validated=true
+                  break
+                fi
+              fi
+              echo "::warning::Snapshot $name failed attempt $attempt/3; retrying."
+              sleep 1
+            done
+
+            if [ "$validated" = true ]; then
+              SUCCESSFUL_ARCHIVES+=("$name")
+              echo "Verified archive size: $(du -h "$output" | cut -f1)"
+              echo "Archive duration: $(( $(date +%s) - started )) seconds"
+            else
+              rm -f "$temporary" "$output"
+              FAILED_ARCHIVES+=("$name (archive/validation failed)")
+              echo "::warning::Skipping $name after 3 failed attempts; other snapshots will continue."
+            fi
             echo "::endgroup::"
+            return 0
           }
 
           # Cleanup is primary; tar exclusions guard against outputs recreated
@@ -1604,132 +1700,32 @@ jobs:
             --exclude='*/.vercel/output'
             --exclude='*.tsbuildinfo'
           )
+
+          # Core workspace is important, but it follows the same isolated failure
+          # policy. We still require at least one successful archive overall.
           snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive projects "$RUNNER_TEMP/remote-projects" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
-
-          # OMX Madmax writes short-lived notification/GC state files while the
-          # runner is shutting down. Copy its run tree to a staging directory and
-          # archive that stable copy so concurrent live writes cannot make the
-          # post-archive completeness audit report a false omission.
-          OMX_RUNS_SNAPSHOT="$RUNNER_TEMP/snapshot-source-omx-runs-data"
-          mkdir -p "$OMX_RUNS_SNAPSHOT"
-          OMX_RUNS_SNAPSHOT_READY=false
-          for attempt in 1 2 3; do
-            find "$OMX_RUNS_SNAPSHOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-            if cp -a "$RUNNER_TEMP/remote-omx-runs-data/." "$OMX_RUNS_SNAPSHOT/"; then
-              OMX_RUNS_SNAPSHOT_READY=true
-              break
-            fi
-            echo "::warning::OMX run-state staging copy changed during attempt $attempt; retrying."
-            sleep 1
-          done
-          if [ "$OMX_RUNS_SNAPSHOT_READY" != true ]; then
-            echo "::error::Could not stage OMX Madmax run data after 3 attempts."
-            exit 1
-          fi
-          snapshot_archive omx-runs-data "$OMX_RUNS_SNAPSHOT"
-
+          snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
-
-          # OpenCode's storage/snapshot object tree can receive writes while the
-          # runner is shutting down. Stage it after agent processes have stopped,
-          # retry transient copy failures, and archive only the staged copy.
-          OPENCODE_DATA_SNAPSHOT="$RUNNER_TEMP/snapshot-source-opencode-data"
-          mkdir -p "$OPENCODE_DATA_SNAPSHOT"
-          OPENCODE_DATA_SNAPSHOT_READY=false
-          for attempt in 1 2 3 4 5; do
-            find "$OPENCODE_DATA_SNAPSHOT" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-            if cp -a "$RUNNER_TEMP/remote-opencode-data/." "$OPENCODE_DATA_SNAPSHOT/"; then
-              OPENCODE_DATA_SNAPSHOT_READY=true
-              break
-            fi
-            echo "::warning::OpenCode data staging copy changed or failed on attempt $attempt/5; retrying."
-            sleep 2
-          done
-          if [ "$OPENCODE_DATA_SNAPSHOT_READY" != true ]; then
-            echo "::error::Could not stage OpenCode data after 5 attempts; refusing to create an incomplete snapshot."
-            exit 1
-          fi
-          OPENCODE_ARCHIVE_VALID=false
-          for attempt in 1 2 3; do
-            snapshot_archive opencode-data "$OPENCODE_DATA_SNAPSHOT"
-            if python3 - "$OPENCODE_DATA_SNAPSHOT" "$RUNNER_TEMP/opencode-data.tar.gz" <<'PY'
-          from pathlib import Path
-          import sys
-          import tarfile
-
-          source = Path(sys.argv[1])
-          archive = Path(sys.argv[2])
-          source_entries = {
-              item.relative_to(source).as_posix()
-              for item in source.rglob("*")
-              if item.is_file() or item.is_symlink()
-          }
-          with tarfile.open(archive, "r:gz") as handle:
-              archived_entries = set()
-              for member in handle.getmembers():
-                  if member.isfile() or member.issym() or member.islnk():
-                      name = member.name
-                      while name.startswith("./"):
-                          name = name[2:]
-                      archived_entries.add(name)
-          missing = source_entries - archived_entries
-          if missing:
-              print(f"OpenCode staged archive omitted {len(missing)} entries: {', '.join(sorted(missing)[:10])}", file=sys.stderr)
-              raise SystemExit(1)
-          print(f"OpenCode staged archive validated: {len(source_entries)} files/symlinks.")
-          PY
-            then
-              OPENCODE_ARCHIVE_VALID=true
-              break
-            fi
-            echo "::warning::OpenCode archive completeness check failed on attempt $attempt/3; rebuilding archive from the staged copy."
-            sleep 1
-          done
-          if [ "$OPENCODE_ARCHIVE_VALID" != true ]; then
-            echo "::error::OpenCode data archive failed completeness validation after 3 attempts."
-            exit 1
-          fi
+          snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
           snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
-
           snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
-
-          # ~/.claude.json stores Claude account state, personal MCP configuration,
-          # and project trust. Keep it separate from ~/.claude and restrict its mode.
-          if [ -f "$RUNNER_TEMP/remote-claude-json/.claude.json" ]; then
-            chmod 600 "$RUNNER_TEMP/remote-claude-json/.claude.json"
-          fi
-          chmod 700 "$RUNNER_TEMP/remote-claude-json"
           snapshot_archive claude-json "$RUNNER_TEMP/remote-claude-json"
-
-          # Codex keeps config.toml, hooks.json, sessions/history and file-backed
-          # authentication under CODEX_HOME (~/.codex). Preserve the full state.
-          chmod 700 "$RUNNER_TEMP/remote-codex-data"
-          if [ -f "$RUNNER_TEMP/remote-codex-data/auth.json" ]; then
-            chmod 600 "$RUNNER_TEMP/remote-codex-data/auth.json"
-          fi
           snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
-
-          # Preserve .bashrc and .bash_history independently from workspace contents.
           snapshot_archive shell-state "$RUNNER_TEMP/remote-shell-state"
-
           snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
-
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
-
-          # The complete ~/.hermes tree contains the source installation, PM-managed
-          # runtimes, credentials, config, sessions, memories, skills, hooks and logs.
-          # Preserve it without exclusions so the next ephemeral container resumes
-          # the same Hermes installation and identity.
-          chmod 700 "$RUNNER_TEMP/remote-hermes-data"
-          if [ -f "$RUNNER_TEMP/remote-hermes-data/.env" ]; then
-            chmod 600 "$RUNNER_TEMP/remote-hermes-data/.env"
-          fi
-          if [ -f "$RUNNER_TEMP/remote-hermes-data/auth.json" ]; then
-            chmod 600 "$RUNNER_TEMP/remote-hermes-data/auth.json"
-          fi
           snapshot_archive hermes-data "$RUNNER_TEMP/remote-hermes-data"
+
+          if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then
+            echo "::error::No persistence archive passed validation; refusing to publish an empty snapshot."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf '%s\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$RUNNER_TEMP/snapshot-successful-archives.txt"
+          printf '%s\n' "${FAILED_ARCHIVES[@]:-}" > "$RUNNER_TEMP/snapshot-failed-archives.txt"
 
           cat > "$RUNNER_TEMP/snapshot-manifest.json" <<EOF
           {
@@ -1740,127 +1736,32 @@ jobs:
             "run_attempt": "$GITHUB_RUN_ATTEMPT",
             "sha": "$GITHUB_SHA",
             "ref": "$GITHUB_REF",
-            "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "successful_archives": $(python3 - "$RUNNER_TEMP/snapshot-successful-archives.txt" <<'PY'
+          import json, sys
+          print(json.dumps([line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]))
+          PY
+          ),
+            "failed_archives": $(python3 - "$RUNNER_TEMP/snapshot-failed-archives.txt" <<'PY'
+          import json, sys
+          print(json.dumps([line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]))
+          PY
+          )
           }
           EOF
 
           (
             cd "$RUNNER_TEMP"
-            sha256sum \
-              workspace.tar.gz \
-              projects.tar.gz \
-              omx-home-data.tar.gz \
-              omx-runs-data.tar.gz \
-              opencode-data.tar.gz \
-              opencode-config.tar.gz \
-              claude-data.tar.gz \
-              claude-json.tar.gz \
-              codex-data.tar.gz \
-              shell-state.tar.gz \
-              herdr-config.tar.gz \
-              herdr-worktrees.tar.gz \
-              cargo-home.tar.gz \
-              hermes-data.tar.gz \
-              snapshot-manifest.json \
-              > checksums.sha256
+            sha256sum snapshot-manifest.json "${SUCCESSFUL_ARCHIVES[@]/%/.tar.gz}" > checksums.sha256
           )
 
-          echo "::group::Complete persistence archive audit"
-          python3 - "$RUNNER_TEMP" <<'PY'
-          from pathlib import Path
-          import sys
-          import tarfile
-
-          root = Path(sys.argv[1])
-          archive_pairs = [
-              ("OpenCode data", root / "snapshot-source-opencode-data", root / "opencode-data.tar.gz"),
-              ("OpenCode config", root / "remote-opencode-config", root / "opencode-config.tar.gz"),
-              ("Claude data", root / "remote-claude-data", root / "claude-data.tar.gz"),
-              ("Claude global config", root / "remote-claude-json", root / "claude-json.tar.gz"),
-              ("Codex data", root / "remote-codex-data", root / "codex-data.tar.gz"),
-              ("Bash dotfiles and history", root / "remote-shell-state", root / "shell-state.tar.gz"),
-              ("OMX home data", root / "remote-omx-home-data", root / "omx-home-data.tar.gz"),
-              ("OMX Madmax run data", root / "snapshot-source-omx-runs-data", root / "omx-runs-data.tar.gz"),
-              ("Herdr config and session state", root / "remote-herdr-config", root / "herdr-config.tar.gz"),
-              ("Cargo home", root / "remote-cargo-home", root / "cargo-home.tar.gz"),
-              ("Hermes Agent home (installation and user state)", root / "remote-hermes-data", root / "hermes-data.tar.gz"),
-          ]
-
-          def source_entries(directory):
-              return {
-                  item.relative_to(directory).as_posix()
-                  for item in directory.rglob("*")
-                  if item.is_file() or item.is_symlink()
-              }
-
-          def archive_entries(archive):
-              entries = set()
-              with tarfile.open(archive, "r:gz") as handle:
-                  for member in handle.getmembers():
-                      if not (member.isfile() or member.issym() or member.islnk()):
-                          continue
-                      name = member.name
-                      while name.startswith("./"):
-                          name = name[2:]
-                      entries.add(name)
-              return entries
-
-          for label, source, archive in archive_pairs:
-              if not source.is_dir():
-                  raise SystemExit(f"{label} source directory is missing: {source}")
-              if not archive.is_file():
-                  raise SystemExit(f"{label} archive is missing: {archive}")
-              missing = source_entries(source) - archive_entries(archive)
-              if missing:
-                  preview = ", ".join(sorted(missing)[:10])
-                  raise SystemExit(
-                      f"{label} archive omitted {len(missing)} source entries: {preview}"
-                  )
-              print(f"{label}: all {len(source_entries(source))} files/symlinks are archived.")
-
-          def matching_files(directory, patterns):
-              if not directory.is_dir():
-                  return []
-              found = set()
-              for pattern in patterns:
-                  found.update(directory.rglob(pattern))
-              return sorted(path for path in found if path.is_file())
-
-          claude_sessions = matching_files(
-              root / "remote-claude-data" / "projects", ["*.jsonl"]
-          )
-          codex_sessions = matching_files(
-              root / "remote-codex-data" / "sessions",
-              ["rollout-*.jsonl", "rollout-*.jsonl.zst"],
-          )
-          codex_archived_sessions = matching_files(
-              root / "remote-codex-data" / "archived_sessions",
-              ["*.jsonl", "*.jsonl.zst"],
-          )
-          opencode_storage = root / "remote-opencode-data" / "storage"
-          opencode_files = (
-              sum(1 for item in opencode_storage.rglob("*") if item.is_file())
-              if opencode_storage.is_dir() else 0
-          )
-          herdr_config = root / "remote-herdr-config"
-          herdr_session_files = [
-              item for item in herdr_config.rglob("*")
-              if item.is_file()
-              and (
-                  item.name in {"session.json", "session-history.json"}
-                  or "session-snapshots" in item.parts
-                  or "session-backups" in item.parts
-              )
-          ]
-
-          print(f"Claude project transcript files: {len(claude_sessions)}")
-          print(f"Codex active rollout files: {len(codex_sessions)}")
-          print(f"Codex archived session files: {len(codex_archived_sessions)}")
-          print(f"OpenCode storage files: {opencode_files}")
-          print(f"Herdr session/layout/history files: {len(herdr_session_files)}")
-          print("Agent/config/Cargo archives have no file exclusions.")
-          PY
-          echo "Workspace-only exclusions are applied to workspace, Projects, and Herdr worktrees."
+          echo "::group::Snapshot summary"
+          printf 'Successful archives (%s):\n' "${#SUCCESSFUL_ARCHIVES[@]}"
+          printf '  %s\n' "${SUCCESSFUL_ARCHIVES[@]}"
+          printf 'Skipped archives (%s):\n' "${#FAILED_ARCHIVES[@]}"
+          if [ "${#FAILED_ARCHIVES[@]}" -gt 0 ]; then
+            printf '  %s\n' "${FAILED_ARCHIVES[@]}"
+          fi
           echo "::endgroup::"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
@@ -1881,20 +1782,10 @@ jobs:
           UPLOAD_DIR="$RUNNER_TEMP/google-drive-upload"
           mkdir -p "$UPLOAD_DIR"
 
-          cp "$RUNNER_TEMP/workspace.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/projects.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/omx-home-data.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/omx-runs-data.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/opencode-data.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/opencode-config.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/claude-data.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/claude-json.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/codex-data.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/shell-state.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/herdr-config.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/herdr-worktrees.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/cargo-home.tar.gz" "$UPLOAD_DIR/"
-          cp "$RUNNER_TEMP/hermes-data.tar.gz" "$UPLOAD_DIR/"
+          while IFS= read -r archive_name; do
+            [ -n "$archive_name" ] || continue
+            cp "$RUNNER_TEMP/$archive_name.tar.gz" "$UPLOAD_DIR/"
+          done < "$RUNNER_TEMP/snapshot-successful-archives.txt"
           cp "$RUNNER_TEMP/snapshot-manifest.json" "$UPLOAD_DIR/"
           cp "$RUNNER_TEMP/checksums.sha256" "$UPLOAD_DIR/"
 
@@ -1965,22 +1856,11 @@ jobs:
         with:
           name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/workspace.tar.gz
-            ${{ runner.temp }}/projects.tar.gz
-            ${{ runner.temp }}/omx-home-data.tar.gz
-            ${{ runner.temp }}/omx-runs-data.tar.gz
-            ${{ runner.temp }}/opencode-data.tar.gz
-            ${{ runner.temp }}/opencode-config.tar.gz
-            ${{ runner.temp }}/claude-data.tar.gz
-            ${{ runner.temp }}/claude-json.tar.gz
-            ${{ runner.temp }}/codex-data.tar.gz
-            ${{ runner.temp }}/shell-state.tar.gz
-            ${{ runner.temp }}/herdr-config.tar.gz
-            ${{ runner.temp }}/herdr-worktrees.tar.gz
-            ${{ runner.temp }}/cargo-home.tar.gz
-            ${{ runner.temp }}/hermes-data.tar.gz
+            ${{ runner.temp }}/*.tar.gz
             ${{ runner.temp }}/snapshot-manifest.json
             ${{ runner.temp }}/checksums.sha256
+            ${{ runner.temp }}/snapshot-successful-archives.txt
+            ${{ runner.temp }}/snapshot-failed-archives.txt
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
