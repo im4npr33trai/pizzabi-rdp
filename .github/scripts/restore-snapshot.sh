@@ -4,12 +4,12 @@
 set -Eeuo pipefail
 
 VERIFY_ONLY=false
-if [ "$${1:-}" = "--verify-archive" ]; then
+if [ "${1:-}" = "--verify-archive" ]; then
   VERIFY_ONLY=true
   RESTORE_DIR="$2"
   VERIFY_NAME="$3"
-  EXPECTED_RUN_ID="$${4:-}"
-  EXPECTED_ARTIFACT_NAME="$${5:-}"
+  EXPECTED_RUN_ID="${4:-}"
+  EXPECTED_ARTIFACT_NAME="${5:-}"
   TARGET_ROOT=""
   SUMMARY_FILE=""
   VERIFIED_LIST_FILE=""
@@ -17,11 +17,11 @@ if [ "$${1:-}" = "--verify-archive" ]; then
 else
   RESTORE_DIR="$1"
   TARGET_ROOT="$2"
-  EXPECTED_RUN_ID="$${3:-}"
-  EXPECTED_ARTIFACT_NAME="$${4:-}"
-  SUMMARY_FILE="$${5:-}"
-  VERIFIED_LIST_FILE="$${6:-}"
-  SKIP_LIST_FILE="$${7:-}"
+  EXPECTED_RUN_ID="${3:-}"
+  EXPECTED_ARTIFACT_NAME="${4:-}"
+  SUMMARY_FILE="${5:-}"
+  VERIFIED_LIST_FILE="${6:-}"
+  SKIP_LIST_FILE="${7:-}"
 fi
 [ -d "$RESTORE_DIR" ] || { echo "::error::Snapshot directory is missing."; exit 1; }
 if [ "$VERIFY_ONLY" != true ]; then mkdir -p "$TARGET_ROOT"; fi
@@ -100,7 +100,7 @@ PY
 # One shared archive validator is used by both normal restore and carry-forward
 # verification. Verify-only mode scans without extracting or modifying state.
 validate_archive() {
-  python3 - "$1" "$${2:-}" <<'PY'
+  python3 - "$1" "${2:-}" <<'PY'
 import posixpath, sys, tarfile
 from pathlib import PurePosixPath
 archive, destination = sys.argv[1:3]
@@ -178,7 +178,7 @@ if [ -n "$SKIP_LIST_FILE" ] && [ -f "$SKIP_LIST_FILE" ]; then
     [ -n "$skip_name" ] && SKIP_NAMES["$skip_name"]=1
   done < "$SKIP_LIST_FILE"
 fi
-for name in "$${CANDIDATES[@]}"; do
+for name in "${CANDIDATES[@]}"; do
   case "$name" in
     workspace) target_name=remote-workspace ;;
     projects) target_name=remote-projects ;;
@@ -197,7 +197,7 @@ for name in "$${CANDIDATES[@]}"; do
     *) echo "::warning::SKIP unknown component: $name"; SKIPPED=$((SKIPPED+1)); continue ;;
   esac
 
-  if [ -n "$${SKIP_NAMES[$name]:-}" ]; then
+  if [ -n "${SKIP_NAMES[$name]:-}" ]; then
     echo "Already restored from preferred source; not replacing $name."
     continue
   fi
@@ -257,10 +257,10 @@ if [ -n "$SUMMARY_FILE" ]; then
   printf 'run_id=%s\nrestored=%s\nskipped=%s\n' "$EXPECTED_RUN_ID" "$RESTORED" "$SKIPPED" > "$SUMMARY_FILE"
 fi
 if [ -n "$VERIFIED_LIST_FILE" ]; then
-  printf '%s\n' "$${RESTORED_ARCHIVES[@]}" > "$VERIFIED_LIST_FILE"
+  printf '%s\n' "${RESTORED_ARCHIVES[@]}" > "$VERIFIED_LIST_FILE"
 fi
 if [ "$RESTORED" -eq 0 ]; then
-  if [ "$CONSIDERED" -eq 0 ] && [ "$${#SKIP_NAMES[@]}" -gt 0 ]; then
+  if [ "$CONSIDERED" -eq 0 ] && [ "${#SKIP_NAMES[@]}" -gt 0 ]; then
     echo "No additional components required restore; all artifact components were already restored from the preferred source."
     exit 0
   fi
