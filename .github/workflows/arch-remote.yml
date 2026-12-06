@@ -1344,7 +1344,7 @@ jobs:
 
       - name: Create Workspace Snapshot
         id: snapshot
-        timeout-minutes: 13
+        timeout-minutes: 15
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
         if: always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
@@ -1541,6 +1541,7 @@ jobs:
             --carried-forward-file "$CARRIED_FORWARD_FILE" \
             --restore-script "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
             --max-generation "${CARRY_FORWARD_MAX_GENERATION:-3}" \
+            --timeout-seconds "${CARRY_FORWARD_BUDGET_SECONDS:-120}" \
             --drive-dir "$RUNNER_TEMP/google-drive-restore" \
             --drive-summary "$DRIVE_RESTORE_SUMMARY_FILE" \
             --drive-verified "$DRIVE_RESTORE_VERIFIED_FILE" \
