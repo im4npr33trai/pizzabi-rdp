@@ -32,3 +32,9 @@ archive-path rejection, missing-source exclusions, generation limits and
 inheritance, successful-current-archive precedence, empty restore sources,
 manifest/checksum publication, round-trip restore, and avoiding replacement of
 components already restored from the matching Drive snapshot.
+
+Optional repository variables:
+
+- `CARRY_FORWARD_MAX_GENERATION` (default: `3`) caps repeated carry-forward.
+- `CARRY_FORWARD_BUDGET_SECONDS` (default: `120`) caps total carry-forward work
+  within the snapshot step.
