@@ -3,8 +3,10 @@
 import argparse
 import fnmatch
 import os
+import posixpath
 import sys
 import tarfile
+from pathlib import PurePosixPath
 
 def load(path):
     patterns = []
@@ -50,13 +52,31 @@ def expected(source, patterns):
 
 def archived(path):
     names = set()
+    seen = set()
     with tarfile.open(path, "r:gz") as archive:
         for member in archive:
+            raw_name = member.name
+            if raw_name.startswith("/") or PurePosixPath(raw_name).is_absolute():
+                raise ValueError(f"absolute archive path: {raw_name}")
+            name = posixpath.normpath(raw_name)
+            if name == ".." or name.startswith("../"):
+                raise ValueError(f"path traversal archive member: {raw_name}")
+            if name in seen:
+                raise ValueError(f"duplicate archive member: {raw_name}")
+            seen.add(name)
+            if not (member.isdir() or member.isfile() or member.issym() or member.islnk()):
+                raise ValueError(f"unsupported special archive member: {raw_name}")
+            if member.issym():
+                target = member.linkname
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                if target.startswith("/") or resolved == ".." or resolved.startswith("../"):
+                    raise ValueError(f"unsafe symlink: {raw_name} -> {target}")
+            if member.islnk():
+                target = posixpath.normpath(member.linkname)
+                if member.linkname.startswith("/") or target == ".." or target.startswith("../"):
+                    raise ValueError(f"unsafe hardlink: {raw_name} -> {member.linkname}")
             if member.isdir():
                 continue
-            name = member.name
-            while name.startswith("./"):
-                name = name[2:]
             if name not in ("", "."):
                 names.add(name)
     return names
