@@ -220,7 +220,7 @@ def carry_component(
         "_size_bytes": size,
     }
     print(
-        f"::warning::Carried forward {name} from {selected['source']} run "
+        f"::warning::Carry-forward candidate for {name} copied from {selected['source']} run "
         f"{selected['run_id']} (generation {generation})."
     )
     return True
@@ -312,7 +312,7 @@ def main() -> int:
     atomic_write(args.carried_forward_file, json.dumps(manifest_carried, indent=2) + "\n")
 
     if carried:
-        print("::group::Carried forward")
+        print("::group::Carry-forward candidates")
         for name, metadata in carried.items():
             print(
                 f"{name}: source={metadata['source']} "
