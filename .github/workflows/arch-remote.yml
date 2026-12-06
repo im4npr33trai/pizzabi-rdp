@@ -1548,6 +1548,14 @@ jobs:
             --artifact-summary "$ARTIFACT_RESTORE_SUMMARY_FILE" \
             --artifact-verified "$ARTIFACT_RESTORE_VERIFIED_FILE"; then
             echo "::warning::Carry-forward helper failed; continuing with archives produced in this run."
+            : > "$SUCCESSFUL_FILE"
+            : > "$FAILED_FILE"
+            if [ "${#SUCCESSFUL_ARCHIVES[@]}" -gt 0 ]; then
+              printf '%s\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$SUCCESSFUL_FILE"
+            fi
+            if [ "${#FAILED_ARCHIVES[@]}" -gt 0 ]; then
+              printf '%s\n' "${FAILED_ARCHIVES[@]}" > "$FAILED_FILE"
+            fi
             printf '{}\n' > "$CARRIED_FORWARD_FILE"
           fi
           mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
