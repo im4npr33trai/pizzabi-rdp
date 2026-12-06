@@ -41,6 +41,11 @@ jobs:
           done < <(find . -type f -name '*.sh' -not -path './.git/*' -print0)
           echo "Checked $checked shell scripts."
 
+      - name: Check JavaScript syntax
+        run: |
+          node --check .github/scripts/select-previous-runner-artifact.js
+          node tests/snapshot/test_artifact_selector.js
+
       - name: Compile Python scripts
         shell: bash
         run: |

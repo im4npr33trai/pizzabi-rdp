@@ -15,6 +15,8 @@ Run syntax checks for the snapshot shell scripts:
 ```bash
 bash -n .github/scripts/restore-snapshot.sh
 bash -n .github/scripts/quiesce-writers.sh
+node --check .github/scripts/select-previous-runner-artifact.js
+node tests/snapshot/test_artifact_selector.js
 ```
 
 Compile all snapshot Python helpers and tests:
@@ -24,14 +26,17 @@ python3 -m py_compile \
   .github/scripts/audit_archive.py \
   .github/scripts/build_manifest.py \
   .github/scripts/carry_forward.py \
-  tests/snapshot/test_carry_forward.py
+  .github/scripts/archive_safety.py \
+  tests/snapshot/test_carry_forward.py \
+  tests/snapshot/test_archive_safety.py
 ```
 
-The suite covers Drive and artifact sources, newest-run selection, checksum and
-archive-path rejection, missing-source exclusions, generation limits and
-inheritance, successful-current-archive precedence, empty restore sources,
-manifest/checksum publication, round-trip restore, and avoiding replacement of
-components already restored from the matching Drive snapshot.
+The suite covers Drive and artifact sources, carry-forward generations,
+checksum and archive-path rejection, legacy-manifest restore and carry-forward,
+absolute and relative symlink preservation, symlink-parent traversal, hardlink
+and special-file rejection, malformed current manifests, manifest/checksum
+publication, round-trip restore, and avoiding replacement of components
+already restored from the matching Drive snapshot.
 
 Optional repository variables:
 
