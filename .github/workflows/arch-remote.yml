@@ -1427,7 +1427,7 @@ jobs:
                   sleep 2
                 done
                 if [ "$staged" != true ]; then
-                  rm -rf "$staged_source"
+                  rm -rf "$staged_source" || true
                   echo "::warning::Skipping $name: source remained unstable during staging."
                   FAILED_ARCHIVES+=("$name (staging failed)")
                   echo "::endgroup::"
@@ -1469,7 +1469,7 @@ jobs:
               echo "Verified archive size: $(du -h "$output" | cut -f1)"
               echo "Archive duration: $(( $(date +%s) - started )) seconds"
             else
-              rm -f "$temporary" "$output"
+              rm -f "$temporary" "$output" || true
               FAILED_ARCHIVES+=("$name (archive/validation failed)")
               echo "::warning::Skipping $name after 3 failed attempts; other snapshots will continue."
             fi
