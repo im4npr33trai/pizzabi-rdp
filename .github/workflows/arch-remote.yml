@@ -1307,6 +1307,7 @@ jobs:
 
       - name: Create Workspace Snapshot
         id: snapshot
+        timeout-minutes: 13
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
         if: always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
@@ -1502,6 +1503,36 @@ jobs:
           echo "::endgroup::"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
+      - name: Upload Workspace Artifact
+        id: artifact_upload
+        if: always() && steps.snapshot.outputs.created == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/snapshot-manifest.json
+            ${{ runner.temp }}/checksums.sha256
+            ${{ runner.temp }}/snapshot-successful-archives.txt
+            ${{ runner.temp }}/snapshot-failed-archives.txt
+            ${{ runner.temp }}/workspace.tar.gz
+            ${{ runner.temp }}/projects.tar.gz
+            ${{ runner.temp }}/omx-home-data.tar.gz
+            ${{ runner.temp }}/omx-runs-data.tar.gz
+            ${{ runner.temp }}/herdr-worktrees.tar.gz
+            ${{ runner.temp }}/opencode-data.tar.gz
+            ${{ runner.temp }}/opencode-config.tar.gz
+            ${{ runner.temp }}/claude-data.tar.gz
+            ${{ runner.temp }}/claude-json.tar.gz
+            ${{ runner.temp }}/codex-data.tar.gz
+            ${{ runner.temp }}/shell-state.tar.gz
+            ${{ runner.temp }}/herdr-config.tar.gz
+            ${{ runner.temp }}/cargo-home.tar.gz
+            ${{ runner.temp }}/hermes-data.tar.gz
+          if-no-files-found: ignore
+          retention-days: 30
+          compression-level: 0
+
+
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup
         timeout-minutes: 12
@@ -1587,35 +1618,6 @@ jobs:
           fi
 
           echo "Google Drive backup completed successfully."
-
-      - name: Upload Workspace Artifact
-        id: artifact_upload
-        if: always() && steps.snapshot.outputs.created == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-remote-workspace-${{ steps.persistence.outputs.runner_id }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/snapshot-manifest.json
-            ${{ runner.temp }}/checksums.sha256
-            ${{ runner.temp }}/snapshot-successful-archives.txt
-            ${{ runner.temp }}/snapshot-failed-archives.txt
-            ${{ runner.temp }}/workspace.tar.gz
-            ${{ runner.temp }}/projects.tar.gz
-            ${{ runner.temp }}/omx-home-data.tar.gz
-            ${{ runner.temp }}/omx-runs-data.tar.gz
-            ${{ runner.temp }}/herdr-worktrees.tar.gz
-            ${{ runner.temp }}/opencode-data.tar.gz
-            ${{ runner.temp }}/opencode-config.tar.gz
-            ${{ runner.temp }}/claude-data.tar.gz
-            ${{ runner.temp }}/claude-json.tar.gz
-            ${{ runner.temp }}/codex-data.tar.gz
-            ${{ runner.temp }}/shell-state.tar.gz
-            ${{ runner.temp }}/herdr-config.tar.gz
-            ${{ runner.temp }}/cargo-home.tar.gz
-            ${{ runner.temp }}/hermes-data.tar.gz
-          if-no-files-found: ignore
-          retention-days: 30
-          compression-level: 0
 
       - name: Cleanup Ubuntu Container
         if: always()
