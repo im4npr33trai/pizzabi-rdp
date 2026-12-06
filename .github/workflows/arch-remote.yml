@@ -481,7 +481,7 @@ jobs:
           curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
             -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
           chmod 0644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
-          printf '%s\\n' "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+          printf '%s\n' "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
           apt-get update
           apt-get install -y --no-install-recommends gh
 
@@ -1527,12 +1527,12 @@ jobs:
           : > "$SUCCESSFUL_FILE"
           : > "$FAILED_FILE"
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -gt 0 ]; then
-            printf '%s\\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$SUCCESSFUL_FILE"
+            printf '%s\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$SUCCESSFUL_FILE"
           fi
           if [ "${#FAILED_ARCHIVES[@]}" -gt 0 ]; then
-            printf '%s\\n' "${FAILED_ARCHIVES[@]}" > "$FAILED_FILE"
+            printf '%s\n' "${FAILED_ARCHIVES[@]}" > "$FAILED_FILE"
           fi
-          printf '{}\\n' > "$CARRIED_FORWARD_FILE"
+          printf '{}\n' > "$CARRIED_FORWARD_FILE"
 
           if ! python3 "$GITHUB_WORKSPACE/.github/scripts/carry_forward.py" \
             --snapshot-dir "$RUNNER_TEMP" \
@@ -1548,7 +1548,7 @@ jobs:
             --artifact-summary "$ARTIFACT_RESTORE_SUMMARY_FILE" \
             --artifact-verified "$ARTIFACT_RESTORE_VERIFIED_FILE"; then
             echo "::warning::Carry-forward helper failed; continuing with archives produced in this run."
-            printf '{}\\n' > "$CARRIED_FORWARD_FILE"
+            printf '{}\n' > "$CARRIED_FORWARD_FILE"
           fi
           mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
           mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
