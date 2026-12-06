@@ -363,5 +363,37 @@ class CarryForwardTests(unittest.TestCase):
         self.assertFalse((current / "workspace.tar.gz").exists())
 
 
+    def test_13_rejected_only_carry_returns_no_snapshot_status(self):
+        drive = self.drive_source("90", b"carry-before-no-empty-snapshot")
+        current = self.root / "run-112"
+        success, failed, metadata, _ = self.run_carry(
+            current, "workspace (time budget)", drive=drive
+        )
+        # Keep the replacement archive readable but make its hash disagree with
+        # the verified carry metadata, so final manifest validation rejects it.
+        make_archive(current / "workspace.tar.gz", b"changed-after-carry")
+        metadata_file = current / "carried-forward.json"
+        metadata_file.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        result = subprocess.run(
+            ["python3", str(BUILD_MANIFEST),
+             "--dir", str(current),
+             "--runner-id", "test-runner",
+             "--run-id", "112",
+             "--run-number", "112",
+             "--run-attempt", "1",
+             "--artifact-name", "artifact-112",
+             "--sha", "deadbeef",
+             "--ref", "refs/heads/test",
+             "--ok", *success.read_text().splitlines(),
+             "--failed", *failed.read_text().splitlines(),
+             "--carried-forward-file", str(metadata_file)],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("no valid archive", result.stderr.lower())
+        self.assertFalse((current / "snapshot-manifest.json").exists())
+        self.assertFalse((current / "workspace.tar.gz").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
