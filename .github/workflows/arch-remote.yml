@@ -1418,9 +1418,11 @@ jobs:
                    "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
                 if python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
                   --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
-                  mv "$temporary" "$output"
-                  validated=true
-                  break
+                  if mv "$temporary" "$output"; then
+                    validated=true
+                    break
+                  fi
+                  echo "::warning::Could not promote validated temporary archive for $name; retrying."
                 fi
               fi
               echo "::warning::Snapshot $name failed archive/audit attempt $attempt/3; retrying."
