@@ -10,6 +10,7 @@ EXPECTED_ARTIFACT_NAME="${4:-}"
 [ -d "$RESTORE_DIR" ] || { echo "::error::Snapshot directory is missing."; exit 1; }
 mkdir -p "$TARGET_ROOT"
 
+CANDIDATES=()
 HAVE_MANIFEST=false
 if [ -s "$RESTORE_DIR/snapshot-manifest.json" ]; then
   HAVE_MANIFEST=true
