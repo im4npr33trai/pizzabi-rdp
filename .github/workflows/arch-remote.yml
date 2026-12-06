@@ -1612,6 +1612,12 @@ jobs:
           echo "::endgroup::"
           echo "created=true" >> "$GITHUB_OUTPUT"
 
+      - name: Cleanup Snapshot Restore Sources
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/google-drive-restore" "$RUNNER_TEMP/workspace-restore"
+          echo "Temporary snapshot restore sources removed."
+
       - name: Upload Workspace Artifact
         id: artifact_upload
         if: always() && steps.snapshot.outputs.created == 'true'
