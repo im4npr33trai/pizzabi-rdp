@@ -86,7 +86,12 @@ def source_record(source: str, root: Path, summary: Path, verified_list: Path) -
         return None
     if str(manifest.get("run_id", "")) != run_id:
         return None
-    if not isinstance(manifest.get("successful_archives"), list):
+    legacy_source = "successful_archives" not in manifest
+    if legacy_source:
+        required = {"artifact_name", "created_at", "ref", "run_attempt", "run_id", "run_number", "runner_id", "sha"}
+        if set(manifest) != required:
+            return None
+    elif not isinstance(manifest.get("successful_archives"), list):
         return None
     return {
         "source": source,
@@ -94,6 +99,7 @@ def source_record(source: str, root: Path, summary: Path, verified_list: Path) -
         "run_id": run_id,
         "manifest": manifest,
         "names": names,
+        "legacy_source": legacy_source,
     }
 
 
@@ -217,6 +223,7 @@ def carry_component(
         "original_run_id": original_run_id,
         "generation": generation,
         "sha256": copied_hash,
+        **({"legacy_source": True} if selected.get("legacy_source") else {}),
         "_size_bytes": size,
     }
     print(

@@ -28,11 +28,19 @@ if [ "$VERIFY_ONLY" != true ]; then mkdir -p "$TARGET_ROOT"; fi
 
 CANDIDATES=()
 HAVE_MANIFEST=false
+SNAPSHOT_FORMAT="legacy-unmanifested"
 if [ -s "$RESTORE_DIR/snapshot-manifest.json" ]; then
   HAVE_MANIFEST=true
+  SNAPSHOT_FORMAT="$(python3 - "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    manifest = json.load(handle)
+print("current" if "successful_archives" in manifest else "legacy")
+PY
+)"
   [ -s "$RESTORE_DIR/checksums.sha256" ] || { echo "::error::Manifest snapshot is missing checksums.sha256."; exit 1; }
   if [ "$VERIFY_ONLY" != true ]; then
-    mapfile -t CANDIDATES < <(python3 - "$RESTORE_DIR/snapshot-manifest.json" "$EXPECTED_RUN_ID" "$EXPECTED_ARTIFACT_NAME" <<'PY'
+    CANDIDATE_OUTPUT="$(python3 - "$RESTORE_DIR/snapshot-manifest.json" "$EXPECTED_RUN_ID" "$EXPECTED_ARTIFACT_NAME" <<'PY'
 import json, re, sys
 path, expected_run, expected_artifact = sys.argv[1:4]
 with open(path, encoding="utf-8") as f:
@@ -42,19 +50,47 @@ if expected_run and str(manifest.get("run_id", "")) != expected_run:
 if expected_artifact and str(manifest.get("artifact_name", "")) != expected_artifact:
     raise SystemExit("Snapshot manifest artifact name does not match selected artifact")
 names = manifest.get("successful_archives")
-if not isinstance(names, list):
-    raise SystemExit("Snapshot manifest has no successful_archives list")
-seen = set()
+if names is None:
+    required = {"artifact_name", "created_at", "ref", "run_attempt", "run_id", "run_number", "runner_id", "sha"}
+    if set(manifest) != required:
+        raise SystemExit("Malformed legacy snapshot manifest")
+    checksums = {}
+    with open(path.replace("snapshot-manifest.json", "checksums.sha256"), encoding="utf-8") as handle:
+        for line in handle:
+            match = re.fullmatch(r"([0-9a-fA-F]{64})  ([^\r\n]+)\n?", line)
+            if match:
+                filename = match.group(2)
+                if filename in checksums:
+                    raise SystemExit("Duplicate checksum entry")
+                checksums[filename] = match.group(1).lower()
+    names = []
+    for filename, expected in checksums.items():
+        if not filename.endswith(".tar.gz"):
+            continue
+        name = filename[:-7]
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            raise SystemExit("Invalid legacy archive name in checksums")
+        archive = __import__("os").path.join(__import__("os").path.dirname(path), filename)
+        if __import__("os").path.isfile(archive):
+            names.append(name)
+else:
+    if not isinstance(names, list):
+        raise SystemExit("Malformed current snapshot manifest: successful_archives must be a list")
+    seen = set()
+    for name in names:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            raise SystemExit("Invalid archive name in manifest")
+        if name in seen:
+            raise SystemExit("Duplicate archive name in manifest")
+        seen.add(name)
 for name in names:
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
-        raise SystemExit("Invalid archive name in manifest")
-    if name in seen:
-        raise SystemExit("Duplicate archive name in manifest")
-    seen.add(name)
     print(name)
 print(f"Snapshot manifest verified; successful components={len(names)}.", file=sys.stderr)
 PY
-)
+)"
+    if [ -n "$CANDIDATE_OUTPUT" ]; then
+      mapfile -t CANDIDATES <<< "$CANDIDATE_OUTPUT"
+    fi
   else
     if ! [[ "$VERIFY_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
       echo "Archive name is invalid." >&2
@@ -97,40 +133,14 @@ if digest.hexdigest() != expected:
 PY
 }
 
-# One shared archive validator is used by both normal restore and carry-forward
-# verification. Verify-only mode scans without extracting or modifying state.
+# Shared validator also powers the completeness audit and carry-forward checks.
 validate_archive() {
-  python3 - "$1" "${2:-}" <<'PY'
-import posixpath, sys, tarfile
-from pathlib import PurePosixPath
-archive, destination = sys.argv[1:3]
+  python3 - "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" "$1" "${2:-}" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from archive_safety import validate_archive
 try:
-    with tarfile.open(archive, "r:gz") as tf:
-        members = tf.getmembers()
-        seen = set()
-        for member in members:
-            name = member.name
-            if name.startswith("/") or PurePosixPath(name).is_absolute():
-                raise ValueError("absolute member path")
-            normalized = posixpath.normpath(name)
-            if normalized == ".." or normalized.startswith("../"):
-                raise ValueError("path traversal member")
-            if normalized in seen:
-                raise ValueError("duplicate member path")
-            seen.add(normalized)
-            if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
-                raise ValueError("unsupported special member")
-            if member.issym():
-                target = member.linkname
-                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(normalized), target))
-                if target.startswith("/") or resolved == ".." or resolved.startswith("../"):
-                    raise ValueError("unsafe symlink target")
-            if member.islnk():
-                target = posixpath.normpath(member.linkname)
-                if member.linkname.startswith("/") or target == ".." or target.startswith("../"):
-                    raise ValueError("unsafe hardlink target")
-        if destination:
-            tf.extractall(destination, members=members, filter="data")
+    validate_archive(sys.argv[2], sys.argv[3] or None)
 except Exception as error:
     print(f"Unsafe or unreadable archive: {type(error).__name__}", file=sys.stderr)
     raise SystemExit(1)
@@ -153,10 +163,28 @@ if expected_run and str(manifest.get("run_id", "")) != expected_run:
 if expected_artifact and str(manifest.get("artifact_name", "")) != expected_artifact:
     raise SystemExit("Source artifact name mismatch")
 names = manifest.get("successful_archives")
-if not isinstance(names, list) or wanted not in names:
-    raise SystemExit("Archive is not a successful component in the source manifest")
-if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name) for name in names):
-    raise SystemExit("Source manifest contains an invalid archive name")
+if names is None:
+    required = {"artifact_name", "created_at", "ref", "run_attempt", "run_id", "run_number", "runner_id", "sha"}
+    if set(manifest) != required:
+        raise SystemExit("Malformed legacy snapshot manifest")
+    checksums = {}
+    with open(path.replace("snapshot-manifest.json", "checksums.sha256"), encoding="utf-8") as handle:
+        for line in handle:
+            match = re.fullmatch(r"([0-9a-fA-F]{64})  ([^\r\n]+)\n?", line)
+            if match:
+                checksums[match.group(2)] = match.group(1).lower()
+    if wanted + ".tar.gz" not in checksums:
+        raise SystemExit("Legacy archive is absent from checksums")
+else:
+    if not isinstance(names, list) or wanted not in names:
+        raise SystemExit("Archive is not a successful component in the source manifest")
+    seen = set()
+    for name in names:
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            raise SystemExit("Source manifest contains an invalid archive name")
+        if name in seen:
+            raise SystemExit("Source manifest contains duplicate archive names")
+        seen.add(name)
 PY
   archive="$RESTORE_DIR/$VERIFY_NAME.tar.gz"
   [ -s "$archive" ] || { echo "Source archive is missing." >&2; exit 1; }
@@ -172,6 +200,7 @@ RESTORED=0
 SKIPPED=0
 CONSIDERED=0
 RESTORED_ARCHIVES=()
+SKIPPED_ARCHIVES=()
 declare -A SKIP_NAMES=()
 if [ -n "$SKIP_LIST_FILE" ] && [ -f "$SKIP_LIST_FILE" ]; then
   while IFS= read -r skip_name; do
@@ -194,7 +223,7 @@ for name in "${CANDIDATES[@]}"; do
     herdr-worktrees) target_name=remote-herdr-worktrees ;;
     cargo-home) target_name=remote-cargo-home ;;
     hermes-data) target_name=remote-hermes-data ;;
-    *) echo "::warning::SKIP unknown component: $name"; SKIPPED=$((SKIPPED+1)); continue ;;
+    *) echo "::warning::SKIP unknown component: $name"; SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue ;;
   esac
 
   if [ -n "${SKIP_NAMES[$name]:-}" ]; then
@@ -205,11 +234,11 @@ for name in "${CANDIDATES[@]}"; do
   archive="$RESTORE_DIR/$name.tar.gz"
   if [ ! -s "$archive" ]; then
     echo "::warning::SKIP $name: archive missing; existing state kept."
-    SKIPPED=$((SKIPPED+1)); continue
+    SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
   fi
   if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "$name" "$archive" "$name.tar.gz"; then
     echo "::warning::SKIP $name: checksum missing or invalid; existing state kept."
-    SKIPPED=$((SKIPPED+1)); continue
+    SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
   fi
 
   stage="$(mktemp -d "$TARGET_ROOT/.restore-$name.XXXXXX")"
@@ -219,7 +248,7 @@ for name in "${CANDIDATES[@]}"; do
   if ! safe_extract "$archive" "$payload"; then
     rm -rf "$stage"
     echo "::warning::SKIP $name: unsafe/corrupt archive; existing state kept."
-    SKIPPED=$((SKIPPED+1)); continue
+    SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
   fi
 
   target="$TARGET_ROOT/$target_name"
@@ -229,7 +258,7 @@ for name in "${CANDIDATES[@]}"; do
     if ! mv "$target" "$backup"; then
       rm -rf "$stage"
       echo "::warning::SKIP $name: could not preserve existing target."
-      SKIPPED=$((SKIPPED+1)); continue
+      SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
     fi
     had_old=true
   fi
@@ -254,7 +283,11 @@ done
 
 echo "Restore summary: restored=$RESTORED skipped=$SKIPPED"
 if [ -n "$SUMMARY_FILE" ]; then
-  printf 'run_id=%s\nrestored=%s\nskipped=%s\n' "$EXPECTED_RUN_ID" "$RESTORED" "$SKIPPED" > "$SUMMARY_FILE"
+  RESTORED_NAMES="$(IFS=,; echo "${RESTORED_ARCHIVES[*]}")"
+  SKIPPED_NAMES="$(IFS=,; echo "${SKIPPED_ARCHIVES[*]}")"
+  printf 'run_id=%s\nformat=%s\nrestored=%s\nskipped=%s\nrestored_components=%s\nskipped_components=%s\n' \
+    "$EXPECTED_RUN_ID" "$SNAPSHOT_FORMAT" "$RESTORED" "$SKIPPED" \
+    "$RESTORED_NAMES" "$SKIPPED_NAMES" > "$SUMMARY_FILE"
 fi
 if [ -n "$VERIFIED_LIST_FILE" ]; then
   printf '%s\n' "${RESTORED_ARCHIVES[@]}" > "$VERIFIED_LIST_FILE"

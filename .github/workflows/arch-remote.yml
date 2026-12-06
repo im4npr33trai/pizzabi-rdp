@@ -305,54 +305,140 @@ jobs:
               process.env.GITHUB_WORKSPACE + "/.github/scripts/select-previous-runner-artifact.js"
             );
             await selectPreviousRunnerArtifact({ github, context, core, sourceGithub });
-      - name: Download Exact Previous Workspace Artifact
-        if: steps.previous.outputs.artifact_id != ''
-        uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.previous.outputs.artifact_id }}
-          repository: ${{ steps.previous.outputs.repository }}
-          run-id: ${{ steps.previous.outputs.run_id }}
-          github-token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
-          path: ${{ runner.temp }}/workspace-restore
-
-      - name: Restore Previous Workspace
+      - name: Restore Previous Workspace (pinned then bounded fallback)
         id: restore
-        if: steps.previous.outputs.artifact_id != ''
+        if: steps.previous.outputs.candidates != '[]'
         env:
-          SOURCE_RUN_ID: ${{ steps.previous.outputs.run_id }}
-          SOURCE_RUN_NUMBER: ${{ steps.previous.outputs.run_number }}
-          SOURCE_ARTIFACT_ID: ${{ steps.previous.outputs.artifact_id }}
-          SOURCE_ARTIFACT_NAME: ${{ steps.previous.outputs.artifact_name }}
-          SOURCE_ARTIFACT_CREATED_AT: ${{ steps.previous.outputs.artifact_created_at }}
-          SOURCE_RUN_ATTEMPT: ${{ steps.previous.outputs.run_attempt }}
-          SOURCE_HEAD_SHA: ${{ steps.previous.outputs.head_sha }}
+          RESTORE_CANDIDATES: ${{ steps.previous.outputs.candidates }}
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
           DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
           DRIVE_RESTORED_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
 
-          echo "Restoring exact artifact: $SOURCE_ARTIFACT_NAME"
-          echo "Artifact ID: $SOURCE_ARTIFACT_ID"
-          echo "Source workflow run: #$SOURCE_RUN_NUMBER (ID $SOURCE_RUN_ID, attempt $SOURCE_RUN_ATTEMPT)"
-          echo "Artifact created at: $SOURCE_ARTIFACT_CREATED_AT"
-          echo "Source commit: $SOURCE_HEAD_SHA"
+          python3 - "$RESTORE_CANDIDATES" "$RUNNER_TEMP/restore-candidates.jsonl" <<'PY'
+          import base64
+          import json
+          import sys
+          candidates = json.loads(sys.argv[1])
+          if not isinstance(candidates, list) or not candidates or len(candidates) > 3:
+              raise SystemExit("Restore selector must provide between one and three candidates")
+          with open(sys.argv[2], "w", encoding="utf-8") as handle:
+              for item in candidates:
+                  handle.write(base64.b64encode(json.dumps(item).encode()).decode() + "\n")
+          PY
 
-          RESTORE_DIR="$RUNNER_TEMP/workspace-restore/$SOURCE_ARTIFACT_NAME"
-          SKIP_DRIVE_RESTORED_ARGS=()
-          if [[ "$DRIVE_RESTORE_INCOMPLETE" == "true" && \
-                "$SOURCE_RUN_ID" == "$DRIVE_RESTORED_RUN_ID" && \
-                -s "$DRIVE_RESTORED_VERIFIED_FILE" ]]; then
-            SKIP_DRIVE_RESTORED_ARGS=( "$DRIVE_RESTORED_VERIFIED_FILE" )
-            echo "Matching artifact selected after a partial Drive restore; already-restored Drive components will not be replaced."
+          mapfile -t CANDIDATES < "$RUNNER_TEMP/restore-candidates.jsonl"
+          echo "### Snapshot restore attempts" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Attempt | Repository | Artifact | Artifact ID | Run | Selection reason | Format / components | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---:|---|---|---:|---:|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+
+          ATTEMPT=0
+          RESTORE_SUCCEEDED=false
+          LAST_FAILURE="No candidate was attempted."
+
+          for encoded in "${CANDIDATES[@]}"; do
+            ATTEMPT=$((ATTEMPT + 1))
+            candidate="$(printf '%s' "$encoded" | base64 --decode)"
+            readarray -t META < <(python3 - "$candidate" <<'PY'
+          import json, sys
+          item = json.loads(sys.argv[1])
+          for key in ("repository", "run_id", "artifact_id", "artifact_name",
+                      "artifact_created_at", "run_number", "run_attempt",
+                      "head_sha", "selection_reason"):
+              print(str(item.get(key, "")))
+          PY
+            )
+            REPOSITORY="${META[0]}"
+            SOURCE_RUN_ID="${META[1]}"
+            ARTIFACT_ID="${META[2]}"
+            ARTIFACT_NAME="${META[3]}"
+            CREATED_AT="${META[4]}"
+            RUN_NUMBER="${META[5]}"
+            RUN_ATTEMPT="${META[6]}"
+            HEAD_SHA="${META[7]}"
+            SELECTION_REASON="${META[8]}"
+
+            echo "::group::Restore attempt $ATTEMPT/3: $ARTIFACT_NAME"
+            echo "Artifact ID: $ARTIFACT_ID"
+            echo "Repository: $REPOSITORY"
+            echo "Workflow run: #$RUN_NUMBER (ID $SOURCE_RUN_ID, attempt $RUN_ATTEMPT)"
+            echo "Artifact created at: $CREATED_AT"
+            echo "Source commit: $HEAD_SHA"
+            echo "Selection reason: $SELECTION_REASON"
+
+            ZIP_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.zip"
+            RESTORE_DIR="$RUNNER_TEMP/restore-attempt-$ATTEMPT"
+            LOG_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.log"
+            SUMMARY_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-summary.txt"
+            VERIFIED_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-verified.txt"
+            rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+            mkdir -p "$RESTORE_DIR"
+
+            if ! curl -fsSL               -H "Authorization: Bearer $GH_TOKEN"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/$REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip"               -o "$ZIP_FILE"; then
+              LAST_FAILURE="Artifact ZIP download failed."
+              echo "::warning::$LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              continue
+            fi
+
+            if ! unzip -q "$ZIP_FILE" -d "$RESTORE_DIR"; then
+              LAST_FAILURE="Artifact ZIP could not be extracted."
+              echo "::warning::$LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              continue
+            fi
+
+            SKIP_DRIVE_ARGS=()
+            if [[ "$DRIVE_RESTORE_INCOMPLETE" == "true" &&
+                  "$SOURCE_RUN_ID" == "$DRIVE_RESTORED_RUN_ID" &&
+                  -s "$DRIVE_RESTORED_VERIFIED_FILE" ]]; then
+              SKIP_DRIVE_ARGS=("$DRIVE_RESTORED_VERIFIED_FILE")
+              echo "Matching artifact selected after partial Drive restore; already-restored Drive components will be preserved."
+            fi
+
+            if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh"               "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$ARTIFACT_NAME"               "$SUMMARY_FILE" "$VERIFIED_FILE" "${SKIP_DRIVE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
+              RESTORE_SUCCEEDED=true
+              cp "$SUMMARY_FILE" "$RUNNER_TEMP/artifact-restore-summary.txt"
+              cp "$VERIFIED_FILE" "$RUNNER_TEMP/artifact-restore-verified.txt"
+              echo "restore_succeeded=true" >> "$GITHUB_OUTPUT"
+              echo "selected_run_id=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "selected_artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+              echo "selected_artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+              echo "selected_repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
+              echo "Attempt $ATTEMPT succeeded."
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $(tr '\n' ';' < "$SUMMARY_FILE") | success |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              break
+            else
+              LAST_FAILURE="$(tail -n 1 "$LOG_FILE" 2>/dev/null || echo 'Restore command failed without a diagnostic.')"
+              RESTORE_DETAILS="format: unavailable; restored: 0; skipped: 0"
+              if [ -s "$SUMMARY_FILE" ]; then
+                RESTORE_DETAILS="$(tr '\n' ';' < "$SUMMARY_FILE")"
+              fi
+              echo "::warning::Restore attempt $ATTEMPT failed: $LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $RESTORE_DETAILS | failed: $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              # Only this attempt's download/extraction staging is removed. Any
+              # earlier successfully restored component remains untouched.
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+            fi
+          done
+
+          if [[ "$RESTORE_SUCCEEDED" != "true" ]]; then
+            echo "::error::All eligible snapshot restore candidates were exhausted. Last failure: $LAST_FAILURE"
+            exit 1
           fi
-          bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
-            "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$SOURCE_ARTIFACT_NAME" \
-            "$RUNNER_TEMP/artifact-restore-summary.txt" "$RUNNER_TEMP/artifact-restore-verified.txt" \
-            "${SKIP_DRIVE_RESTORED_ARGS[@]}"
+          echo "Snapshot restore completed successfully."
 
       - name: Migrate Legacy Project and OMX Session Data
-        if: always() && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
+        if: always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
         run: |
           set -euo pipefail
 

@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from archive_safety import validate_archive
 
 
 def sha256(path):
@@ -24,11 +25,9 @@ def readable(path):
     try:
         if not path.is_file() or path.stat().st_size == 0:
             return False
-        with tarfile.open(path, "r:gz") as archive:
-            for _ in archive:
-                pass
+        validate_archive(path)
         return True
-    except (OSError, tarfile.TarError, EOFError):
+    except (OSError, tarfile.TarError, EOFError, ValueError):
         return False
 
 
@@ -89,6 +88,7 @@ def load_carried_forward(path, successful, root):
             "original_run_id": original_run_id,
             "generation": generation,
             "sha256": digest,
+            **({"legacy_source": True} if metadata.get("legacy_source") is True else {}),
         }
     return carried, rejected
 
