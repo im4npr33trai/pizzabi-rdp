@@ -1351,6 +1351,7 @@ jobs:
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           CARRY_FORWARD_MAX_GENERATION: ${{ vars.CARRY_FORWARD_MAX_GENERATION || '3' }}
+          CARRY_FORWARD_BUDGET_SECONDS: ${{ vars.CARRY_FORWARD_BUDGET_SECONDS || '120' }}
           ARTIFACT_RESTORE_DIR: ${{ runner.temp }}/workspace-restore/${{ steps.previous.outputs.artifact_name }}
           DRIVE_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/drive-restore-summary.txt
           DRIVE_RESTORE_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
