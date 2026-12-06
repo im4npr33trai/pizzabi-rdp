@@ -1617,6 +1617,10 @@ jobs:
                   f"generation={item['generation']} size_bytes={size} "
                   f"sha256={item['sha256']}"
               )
+              print(
+                  f"::warning::Carried forward {name} from {item['source']} "
+                  f"run {item['source_run_id']} (generation {item['generation']})."
+              )
           PY
           echo "::endgroup::"
 
