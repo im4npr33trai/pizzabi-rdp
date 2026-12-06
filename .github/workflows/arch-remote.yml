@@ -1350,7 +1350,7 @@ jobs:
             local stage_attempts=3
             local -a TAR_EXCLUDES=()
 
-            if [ "\${1:-}" = "--build-excludes" ]; then
+            if [ "${1:-}" = "--build-excludes" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
               shift
             fi
@@ -1387,7 +1387,7 @@ jobs:
                 for attempt in $(seq 1 "$stage_attempts"); do
                   find "$staged_source" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || true
                   rc=0
-                  rsync -aH "\${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
+                  rsync -aH "${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
                   if [ "$rc" -eq 0 ]; then
                     staged=true
                     break
@@ -1408,8 +1408,8 @@ jobs:
             local validated=false
             for attempt in 1 2 3; do
               rm -f "$temporary"
-              if tar "\${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
-                   "$COMPRESSOR" "\${COMPRESSOR_ARGS[@]}" > "$temporary"; then
+              if tar "${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
+                   "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
                 if python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
                   --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
                   mv "$temporary" "$output"
