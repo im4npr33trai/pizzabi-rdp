@@ -1549,6 +1549,12 @@ jobs:
             --artifact-summary "$ARTIFACT_RESTORE_SUMMARY_FILE" \
             --artifact-verified "$ARTIFACT_RESTORE_VERIFIED_FILE"; then
             echo "::warning::Carry-forward helper failed; continuing with archives produced in this run."
+            for failed_component in "${FAILED_ARCHIVES[@]}"; do
+              failed_name="${failed_component%% *}"
+              if [[ "$failed_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                rm -f "$RUNNER_TEMP/$failed_name.tar.gz" "$RUNNER_TEMP/.$failed_name.carry-forward.tmp"
+              fi
+            done
             : > "$SUCCESSFUL_FILE"
             : > "$FAILED_FILE"
             if [ "${#SUCCESSFUL_ARCHIVES[@]}" -gt 0 ]; then
