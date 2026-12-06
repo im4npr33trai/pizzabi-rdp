@@ -50,12 +50,12 @@ fi
 verify_checksum() {
   python3 - "$RESTORE_DIR/checksums.sha256" "$1" "$2" <<'PY'
 import hashlib, re, sys
-checksums, path, name = sys.argv[1:4]
+checksums, path, checksum_name = sys.argv[1:4]
 expected = None
 with open(checksums, encoding="utf-8") as f:
     for line in f:
         match = re.fullmatch(r"([0-9a-fA-F]{64})  ([^\r\n]+)\n?", line)
-        if match and match.group(2) == name + ".tar.gz":
+        if match and match.group(2) == checksum_name:
             if expected is not None:
                 raise SystemExit("Duplicate checksum entry")
             expected = match.group(1).lower()
@@ -69,6 +69,11 @@ if digest.hexdigest() != expected:
     raise SystemExit("Checksum mismatch")
 PY
 }
+
+if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "manifest" "$RESTORE_DIR/snapshot-manifest.json" "snapshot-manifest.json"; then
+  echo "::error::Snapshot manifest checksum is missing or invalid."
+  exit 1
+fi
 
 safe_extract() {
   python3 - "$1" "$2" <<'PY'
@@ -133,7 +138,7 @@ for name in "${CANDIDATES[@]}"; do
     echo "::warning::SKIP $name: archive missing; existing state kept."
     SKIPPED=$((SKIPPED+1)); continue
   fi
-  if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "$name" "$archive"; then
+  if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "$name" "$archive" "$name.tar.gz"; then
     echo "::warning::SKIP $name: checksum missing or invalid; existing state kept."
     SKIPPED=$((SKIPPED+1)); continue
   fi
