@@ -1383,7 +1383,12 @@ jobs:
             case "$name" in
               workspace|projects|omx-home-data|omx-runs-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
                 staged_source="$RUNNER_TEMP/snapshot-source-$name"
-                mkdir -p "$staged_source"
+                if ! mkdir -p "$staged_source"; then
+                  echo "::warning::Skipping $name: could not create staging directory."
+                  FAILED_ARCHIVES+=("$name (staging directory failed)")
+                  echo "::endgroup::"
+                  return 0
+                fi
                 local staged=false
                 for attempt in $(seq 1 "$stage_attempts"); do
                   find "$staged_source" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || true
@@ -1423,7 +1428,7 @@ jobs:
             done
 
             if [ "$staged_source" != "$source_dir" ]; then
-              rm -rf "$staged_source"
+              rm -rf "$staged_source" || echo "::warning::Could not remove staging directory for $name."
             fi
 
             if [ "$validated" = true ]; then
