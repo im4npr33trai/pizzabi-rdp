@@ -5,8 +5,8 @@ set -Eeuo pipefail
 
 RESTORE_DIR="$1"
 TARGET_ROOT="$2"
-EXPECTED_RUN_ID="\${3:-}"
-EXPECTED_ARTIFACT_NAME="\${4:-}"
+EXPECTED_RUN_ID="${3:-}"
+EXPECTED_ARTIFACT_NAME="${4:-}"
 [ -d "$RESTORE_DIR" ] || { echo "::error::Snapshot directory is missing."; exit 1; }
 mkdir -p "$TARGET_ROOT"
 
@@ -108,7 +108,7 @@ PY
 
 RESTORED=0
 SKIPPED=0
-for name in "\${CANDIDATES[@]}"; do
+for name in "${CANDIDATES[@]}"; do
   case "$name" in
     workspace) target_name=remote-workspace ;;
     projects) target_name=remote-projects ;;
