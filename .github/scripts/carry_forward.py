@@ -105,10 +105,14 @@ def verify_source_archive(record: dict, name: str, restore_script: Path) -> bool
     ]
     try:
         result = subprocess.run(
-            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=90,
         )
         return result.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -305,4 +309,4 @@ if __name__ == "__main__":
             f"::warning::Carry-forward helper failed ({type(error).__name__}); "
             "continuing without carry-forward."
         )
-        raise SystemExit(0)
+        raise SystemExit(1)
