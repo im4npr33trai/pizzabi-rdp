@@ -9,4 +9,5 @@ dist
 build
 out
 .vercel/output
+**/.vercel/output
 *.tsbuildinfo
