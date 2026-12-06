@@ -1552,6 +1552,23 @@ jobs:
           compression-level: 0
 
 
+      - name: Cleanup Ubuntu Container
+        if: always()
+        run: |
+          docker rm -f linux-remote 2>/dev/null || true
+          echo "Ubuntu container removed."
+
+      - name: Start Next Remote Runner Session
+        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' }}
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const dispatchNextRunner = require(
+              process.env.GITHUB_WORKSPACE + "/.github/scripts/dispatch-next-runner.js"
+            );
+            await dispatchNextRunner({ github, context, core });
+
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup
         timeout-minutes: 12
@@ -1637,20 +1654,3 @@ jobs:
           fi
 
           echo "Google Drive backup completed successfully."
-
-      - name: Cleanup Ubuntu Container
-        if: always()
-        run: |
-          docker rm -f linux-remote 2>/dev/null || true
-          echo "Ubuntu container removed."
-
-      - name: Start Next Remote Runner Session
-        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' }}
-        uses: actions/github-script@v7
-        with:
-          github-token: ${{ github.token }}
-          script: |
-            const dispatchNextRunner = require(
-              process.env.GITHUB_WORKSPACE + "/.github/scripts/dispatch-next-runner.js"
-            );
-            await dispatchNextRunner({ github, context, core });
