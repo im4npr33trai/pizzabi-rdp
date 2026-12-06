@@ -1116,42 +1116,18 @@ jobs:
           sleep 2
           echo "Remote filesystem sync completed before snapshot."
 
-      - name: Quiesce Remote Writers Before Snapshot
+      - name: Stop Remote Agent and Proxy Processes
         if: always()
         run: |
           set -euo pipefail
           if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
-            echo "Remote container is unavailable; nothing to quiesce."
+            echo "Remote container is unavailable; skipping application shutdown."
             exit 0
           fi
 
-          timeout 90 docker exec -i -u 0 linux-remote bash -s \
-            < "$GITHUB_WORKSPACE/.github/scripts/quiesce-writers.sh" \
-            || echo "::warning::Writer quiescing did not finish cleanly; staged snapshot validation remains mandatory."
-
-          docker exec -u 0 linux-remote pgrep -x sshd >/dev/null \
-            || echo "::warning::sshd is not running inside linux-remote."
-          pgrep -x tailscaled >/dev/null \
-            || echo "::warning::Host tailscaled is not running after quiesce."
-
-      - name: Cleanup Generated Workspace and Cargo Build Caches
-        id: cleanup
-        if: always()
-        run: |
-          set -euo pipefail
-
-          HOST_UID="$(id -u)"
-          HOST_GID="$(id -g)"
-
-          # Clean as container root so files owned by the remote SSH user can
-          # be removed even when the GitHub host runner has a different UID.
-          if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" = "true" ]; then
-            docker exec -u 0 \
-              -e HOST_UID="$HOST_UID" \
-              -e HOST_GID="$HOST_GID" \
-              linux-remote bash -s <<'CONTAINER_CLEANUP'
+          timeout 60 docker exec -u 0 linux-remote bash -s <<'CONTAINER_SHUTDOWN' \
+            || echo "::warning::Graceful application shutdown did not finish cleanly; writer quiescing will follow."
           set -Eeuo pipefail
-
           # Stop interactive agent servers and auxiliary services before snapshotting.
           # Keep sshd and Tailscale alive: they are required by the runner shutdown path.
           stop_remote_processes() {
@@ -1212,6 +1188,45 @@ jobs:
           sleep 3
           stop_remote_processes KILL
           echo "Agent and proxy shutdown requests completed; sshd and Tailscale remain untouched."
+          CONTAINER_SHUTDOWN
+
+      - name: Quiesce Remote Writers Before Snapshot
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
+            echo "Remote container is unavailable; nothing to quiesce."
+            exit 0
+          fi
+
+          timeout 90 docker exec -i -u 0 linux-remote bash -s \
+            < "$GITHUB_WORKSPACE/.github/scripts/quiesce-writers.sh" \
+            || echo "::warning::Writer quiescing did not finish cleanly; staged snapshot validation remains mandatory."
+
+          docker exec -u 0 linux-remote pgrep -x sshd >/dev/null \
+            || echo "::warning::sshd is not running inside linux-remote."
+          pgrep -x tailscaled >/dev/null \
+            || echo "::warning::Host tailscaled is not running after quiesce."
+
+      - name: Cleanup Generated Workspace and Cargo Build Caches
+        id: cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+
+          # Clean as container root so files owned by the remote SSH user can
+          # be removed even when the GitHub host runner has a different UID.
+          if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" = "true" ]; then
+            docker exec -u 0 \
+              -e HOST_UID="$HOST_UID" \
+              -e HOST_GID="$HOST_GID" \
+              linux-remote bash -s <<'CONTAINER_CLEANUP'
+          set -Eeuo pipefail
+
+
 
           cleanup_project_outputs() {
             local root="$1"
