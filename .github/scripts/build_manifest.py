@@ -121,6 +121,18 @@ if not good:
     raise SystemExit("No archive passed manifest revalidation; refusing to publish an empty snapshot")
 
 carried_forward = load_carried_forward(args.carried_forward_file, set(good), root)
+# If final manifest revalidation rejected a carried archive, do not report that
+# component as carried forward; retain only its original failure reason.
+carry_suffix = " (carried forward)"
+validated_bad = []
+for failure in bad:
+    if failure.endswith(carry_suffix):
+        component = failure.split(" ", 1)[0]
+        if component not in carried_forward:
+            failure = failure[:-len(carry_suffix)]
+    validated_bad.append(failure)
+bad = validated_bad
+
 manifest = {
     "artifact_name": args.artifact_name,
     "runner_id": args.runner_id,
