@@ -10,12 +10,14 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+
 def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
 
 def readable(path):
     try:
@@ -27,6 +29,7 @@ def readable(path):
         return True
     except (OSError, tarfile.TarError, EOFError):
         return False
+
 
 def atomic_write(path, content):
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -40,6 +43,46 @@ def atomic_write(path, content):
         if os.path.exists(temporary):
             os.unlink(temporary)
 
+
+def load_carried_forward(path, successful, root):
+    if not path or not path.is_file():
+        return {}
+    with path.open(encoding="utf-8") as handle:
+        raw = json.load(handle)
+    if not isinstance(raw, dict):
+        raise SystemExit("carried-forward metadata must be a JSON object")
+    carried = {}
+    for name, metadata in raw.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            continue
+        if name not in successful or not isinstance(metadata, dict):
+            continue
+        source = metadata.get("source")
+        source_run_id = str(metadata.get("source_run_id", ""))
+        original_run_id = str(metadata.get("original_run_id", ""))
+        generation = metadata.get("generation")
+        digest = str(metadata.get("sha256", "")).lower()
+        archive = root / f"{name}.tar.gz"
+        if source not in ("drive", "artifact"):
+            continue
+        if not source_run_id.isdigit() or not original_run_id.isdigit():
+            continue
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not archive.is_file():
+            continue
+        if sha256(archive) != digest:
+            continue
+        carried[name] = {
+            "source": source,
+            "source_run_id": source_run_id,
+            "original_run_id": original_run_id,
+            "generation": generation,
+            "sha256": digest,
+        }
+    return carried
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--dir", required=True)
 parser.add_argument("--runner-id", required=True)
@@ -51,6 +94,7 @@ parser.add_argument("--sha", required=True)
 parser.add_argument("--ref", required=True)
 parser.add_argument("--ok", nargs="*", default=[])
 parser.add_argument("--failed", nargs="*", default=[])
+parser.add_argument("--carried-forward-file", type=Path)
 args = parser.parse_args()
 
 root = Path(args.dir)
@@ -76,6 +120,7 @@ for name in args.ok:
 if not good:
     raise SystemExit("No archive passed manifest revalidation; refusing to publish an empty snapshot")
 
+carried_forward = load_carried_forward(args.carried_forward_file, set(good), root)
 manifest = {
     "artifact_name": args.artifact_name,
     "runner_id": args.runner_id,
@@ -87,6 +132,7 @@ manifest = {
     "created_at": datetime.now(timezone.utc).isoformat(),
     "successful_archives": good,
     "failed_archives": bad,
+    "carried_forward": carried_forward,
 }
 manifest_path = root / "snapshot-manifest.json"
 atomic_write(manifest_path, json.dumps(manifest, indent=2) + "\n")
@@ -101,5 +147,5 @@ for name in good:
     checksums.append(f"{sha256(archive)}  {archive.name}")
 atomic_write(root / "checksums.sha256", "\n".join(checksums) + "\n")
 
-print(f"Snapshot manifest: successful={len(good)} failed={len(bad)}")
+print(f"Snapshot manifest: successful={len(good)} failed={len(bad)} carried_forward={len(carried_forward)}")
 print("Only archives in snapshot-successful-archives.txt are eligible for publishing.")
