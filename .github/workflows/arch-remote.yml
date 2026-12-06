@@ -186,6 +186,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "restored=false" >> "$GITHUB_OUTPUT"
+          echo "incomplete=false" >> "$GITHUB_OUTPUT"
           REMOTE_ROOT="$DRIVE_ROOT"
           ROOT_FILES="$RUNNER_TEMP/google-drive-root-files.txt"
           POINTER_FILE="$RUNNER_TEMP/google-drive-latest.json"
@@ -258,12 +259,17 @@ jobs:
           )"
 
           if ! bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
-            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" ""; then
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" "$RUNNER_TEMP/drive-restore-summary.txt"; then
             echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
             rm -rf "$RESTORE_DIR"
             exit 0
           fi
 
+          DRIVE_RESTORE_SKIPPED="$(awk -F= '$1 == "skipped" { print $2 }' "$RUNNER_TEMP/drive-restore-summary.txt")"
+          if [[ "$DRIVE_RESTORE_SKIPPED" =~ ^[0-9]+$ ]] && [ "$DRIVE_RESTORE_SKIPPED" -gt 0 ]; then
+            echo "incomplete=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Drive snapshot was only partially restored; checking the matching GitHub artifact for missing/corrupt components."
+          fi
           echo "run_id=$DRIVE_RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "restored=true" >> "$GITHUB_OUTPUT"
           echo "Google Drive snapshot partially restored for runner $RUNNER_ID: $SNAPSHOT_DIR"
@@ -278,6 +284,7 @@ jobs:
           RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
           DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
           DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
+          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
           SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
           SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
           SOURCE_RUN_ID: ${{ steps.persistence.outputs.source_run_id }}
