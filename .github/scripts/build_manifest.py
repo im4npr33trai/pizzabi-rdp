@@ -25,7 +25,7 @@ def readable(path):
             for _ in archive:
                 pass
         return True
-    except (OSError, tarfile.TarError):
+    except (OSError, tarfile.TarError, EOFError):
         return False
 
 def atomic_write(path, content):
