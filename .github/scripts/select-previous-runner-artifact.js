@@ -48,6 +48,63 @@ module.exports = async function selectPreviousRunnerArtifact({ github, context, 
   if (mode !== "latest" && mode !== "pinned_then_latest" && mode !== "pinned") {
     throw new Error("Unsupported restore mode: " + mode);
   }
+
+  // pinned_then_latest: use the explicitly configured successful recovery
+  // artifact first. Fall back only if the exact run/artifact cannot be verified.
+  if (mode === "pinned_then_latest") {
+    const [pinnedOwner, pinnedRepo] = sourceRepository.split("/");
+    const pinnedRunId = Number(process.env.SOURCE_RUN_ID);
+    const pinnedRunNumber = Number(process.env.SOURCE_RUN_NUMBER);
+    const pinnedArtifactId = Number(process.env.SOURCE_ARTIFACT_ID);
+    try {
+      const runResponse = await sourceApi.rest.actions.getWorkflowRun({
+        owner: pinnedOwner,
+        repo: pinnedRepo,
+        run_id: pinnedRunId
+      });
+      const pinnedRun = runResponse.data;
+      if (
+        Number(pinnedRun.run_number) === pinnedRunNumber &&
+        pinnedRun.path === process.env.SOURCE_WORKFLOW_PATH &&
+        pinnedRun.status === "completed" &&
+        pinnedRun.conclusion === "success"
+      ) {
+        const artifactsResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
+          owner: pinnedOwner,
+          repo: pinnedRepo,
+          run_id: pinnedRunId,
+          per_page: 100
+        });
+        const pinnedArtifact = artifactsResponse.data.artifacts.find(item =>
+          String(item.id) === String(pinnedArtifactId) &&
+          item.name === process.env.SOURCE_ARTIFACT_NAME &&
+          item.expired !== true
+        );
+        if (pinnedArtifact) {
+          selectArtifact(
+            sourceRepository,
+            pinnedRun,
+            pinnedArtifact,
+            pinnedRun.run_attempt || 1
+          );
+          core.notice(
+            "Selected configured pinned snapshot " + pinnedArtifact.name +
+            " from " + sourceRepository + " run #" + pinnedRunNumber + "."
+          );
+          return;
+        }
+        core.warning("Configured pinned snapshot artifact is missing or expired; falling back to the newest successful runner artifact.");
+      } else {
+        core.warning("Configured pinned snapshot run is not a successful completed workflow run; falling back to the newest successful runner artifact.");
+      }
+    } catch (error) {
+      core.warning(
+        "Could not validate configured pinned snapshot: " +
+        (error.message || String(error)) +
+        ". Falling back to the newest successful runner artifact."
+      );
+    }
+  }
   
   // Search both the active repository and configured source repository.
   // This matters when the runner is launched from the fork but the
