@@ -1568,6 +1568,7 @@ jobs:
             exit 0
           fi
 
+          set +e
           python3 "$GITHUB_WORKSPACE/.github/scripts/build_manifest.py" \
             --dir "$RUNNER_TEMP" \
             --runner-id "$RUNNER_ID" \
@@ -1580,6 +1581,16 @@ jobs:
             --ok "${SUCCESSFUL_ARCHIVES[@]}" \
             --failed "${FAILED_ARCHIVES[@]}" \
             --carried-forward-file "$CARRIED_FORWARD_FILE"
+          MANIFEST_STATUS=$?
+          set -e
+          if [ "$MANIFEST_STATUS" -eq 2 ]; then
+            echo "::warning::Manifest revalidation left no usable archives; skipping this snapshot."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$MANIFEST_STATUS" -ne 0 ]; then
+            echo "::error::Snapshot manifest generation failed (exit $MANIFEST_STATUS)."
+            exit "$MANIFEST_STATUS"
+          fi
 
           echo "::group::Carried forward"
           python3 - "$CARRIED_FORWARD_FILE" "$RUNNER_TEMP" <<'PY'
