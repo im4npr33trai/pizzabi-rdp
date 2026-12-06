@@ -1438,8 +1438,10 @@ jobs:
                    tar "${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
                  timeout --signal=TERM --kill-after=5s "${remaining}s" \
                    "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
-                if python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
-                  --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
+                remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
+                if [ "$remaining" -gt 0 ] && timeout --signal=TERM --kill-after=5s "${remaining}s" \
+                  python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+                    --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
                   if mv "$temporary" "$output"; then
                     validated=true
                     break
