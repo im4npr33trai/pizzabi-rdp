@@ -1552,7 +1552,7 @@ jobs:
             for failed_component in "${FAILED_ARCHIVES[@]}"; do
               failed_name="${failed_component%% *}"
               if [[ "$failed_name" =~ ^[A-Za-z0-9._-]+$ ]]; then
-                rm -f "$RUNNER_TEMP/$failed_name.tar.gz" "$RUNNER_TEMP/.$failed_name.carry-forward.tmp"
+                rm -f "$RUNNER_TEMP/$failed_name.tar.gz" "$RUNNER_TEMP/.$failed_name.carry-forward.tmp" || true
               fi
             done
             # Keep the original shell arrays; never reload partially written helper output.
@@ -1587,7 +1587,10 @@ jobs:
           import sys
           from pathlib import Path
           metadata_path, snapshot_root = map(Path, sys.argv[1:3])
-          carried = json.loads(metadata_path.read_text(encoding="utf-8"))
+          carried = (
+              json.loads(metadata_path.read_text(encoding="utf-8"))
+              if metadata_path.is_file() else {}
+          )
           if not carried:
               print("  None")
           for name, item in sorted(carried.items()):
