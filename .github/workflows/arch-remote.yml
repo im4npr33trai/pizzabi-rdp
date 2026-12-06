@@ -245,119 +245,9 @@ jobs:
             exit 0
           fi
 
-          # A partial snapshot is valid: require its manifest/checksum index,
-          # then validate every archive listed in that manifest. Missing optional
-          # components remain untouched in the existing artifact restore.
-          for filename in snapshot-manifest.json checksums.sha256; do
-            if [ ! -s "$RESTORE_DIR/$filename" ]; then
-              echo "::warning::Google Drive snapshot is missing $filename. Keeping the GitHub Artifact restore."
-              rm -rf "$RESTORE_DIR"
-              exit 0
-            fi
-          done
-
-          if ! (cd "$RESTORE_DIR" && sha256sum --check checksums.sha256); then
-            echo "::warning::Google Drive snapshot checksum validation failed. Keeping the GitHub Artifact restore."
-            rm -rf "$RESTORE_DIR"
-            exit 0
-          fi
-
-          if ! python3 - "$RESTORE_DIR/snapshot-manifest.json" "$RESTORE_DIR" <<'PY'
-          import json
-          import re
-          import sys
-          import tarfile
-          from pathlib import Path
-
-          manifest_path = Path(sys.argv[1])
-          root = Path(sys.argv[2])
-          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-          names = manifest.get("successful_archives")
-          if not isinstance(names, list) or not names:
-              raise SystemExit("Snapshot manifest has no successful_archives list")
-          for name in names:
-              if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
-                  raise SystemExit(f"Invalid archive name in manifest: {name!r}")
-              archive = root / f"{name}.tar.gz"
-              if not archive.is_file() or archive.stat().st_size == 0:
-                  raise SystemExit(f"Manifest archive is missing: {archive.name}")
-              try:
-                  with tarfile.open(archive, "r:gz") as handle:
-                      for member in handle:
-                          if member.name.startswith("/") or ".." in Path(member.name).parts:
-                              raise SystemExit(f"Unsafe path in {archive.name}: {member.name}")
-              except (OSError, tarfile.TarError) as error:
-                  raise SystemExit(f"Corrupt archive {archive.name}: {error}")
-          print(f"Validated {len(names)} independently successful archives.")
-          PY
-          then
-            echo "::warning::Google Drive partial snapshot validation failed. Keeping the GitHub Artifact restore."
-            rm -rf "$RESTORE_DIR"
-            exit 0
-          fi
-
-          # Only replace the artifact-restored state after every Drive archive
-          # has downloaded and passed checksum, tar, and manifest validation.
-          for target in \
-            "$RUNNER_TEMP/remote-workspace" \
-            "$RUNNER_TEMP/remote-projects" \
-            "$RUNNER_TEMP/remote-omx-home-data" \
-            "$RUNNER_TEMP/remote-omx-runs-data" \
-            "$RUNNER_TEMP/remote-opencode-data" \
-            "$RUNNER_TEMP/remote-claude-data" \
-            "$RUNNER_TEMP/remote-claude-json" \
-            "$RUNNER_TEMP/remote-codex-data" \
-            "$RUNNER_TEMP/remote-shell-state" \
-            "$RUNNER_TEMP/remote-herdr-config" \
-            "$RUNNER_TEMP/remote-herdr-worktrees" \
-            "$RUNNER_TEMP/remote-opencode-config" \
-            "$RUNNER_TEMP/remote-cargo-home" \
-            "$RUNNER_TEMP/remote-hermes-data"; do
-            mkdir -p "$target"
-            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          done
-
-          # Extract only archives explicitly listed as successful. This avoids
-          # clearing restored state for a component that was skipped this run.
-          while IFS= read -r archive_file; do
-            [ -n "$archive_file" ] || continue
-            case "$archive_file" in
-              *.tar.gz) name="${archive_file%.tar.gz}" ;;
-              *) continue ;;
-            esac
-            case "$name" in
-              workspace) target="$RUNNER_TEMP/remote-workspace" ;;
-              projects) target="$RUNNER_TEMP/remote-projects" ;;
-              omx-home-data) target="$RUNNER_TEMP/remote-omx-home-data" ;;
-              omx-runs-data) target="$RUNNER_TEMP/remote-omx-runs-data" ;;
-              opencode-data) target="$RUNNER_TEMP/remote-opencode-data" ;;
-              opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
-              claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
-              claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
-              codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
-              shell-state) target="$RUNNER_TEMP/remote-shell-state" ;;
-              herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
-              herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
-              cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
-              hermes-data) target="$RUNNER_TEMP/remote-hermes-data" ;;
-              *) echo "::warning::Ignoring unknown snapshot archive entry: $archive_file"; continue ;;
-            esac
-            mkdir -p "$target"
-            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-            tar -xzf "$RESTORE_DIR/$archive_file" -C "$target"
-            echo "Restored $name from verified snapshot."
-          done < <(python3 - "$RESTORE_DIR/snapshot-manifest.json" <<'PY'
-          import json, sys
-          manifest=json.load(open(sys.argv[1], encoding="utf-8"))
-          for name in manifest["successful_archives"]:
-              print(f"{name}.tar.gz")
-          PY
-          )
-
           DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
           import json
           import sys
-
           with open(sys.argv[1], encoding="utf-8") as handle:
               pointer = json.load(handle)
           run_id = str(pointer.get("run_id", ""))
@@ -366,9 +256,17 @@ jobs:
           print(run_id)
           PY
           )"
+
+          if ! bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" ""; then
+            echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
+            rm -rf "$RESTORE_DIR"
+            exit 0
+          fi
+
           echo "run_id=$DRIVE_RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "restored=true" >> "$GITHUB_OUTPUT"
-          echo "Google Drive snapshot restored successfully for runner $RUNNER_ID: $SNAPSHOT_DIR"
+          echo "Google Drive snapshot partially restored for runner $RUNNER_ID: $SNAPSHOT_DIR"
 
 
       - name: Find Previous Workspace Snapshot
@@ -427,137 +325,9 @@ jobs:
           echo "Artifact created at: $SOURCE_ARTIFACT_CREATED_AT"
           echo "Source commit: $SOURCE_HEAD_SHA"
 
-          # download-artifact@v4 places a single artifact selected by ID
-          # inside a subdirectory named after that artifact.
           RESTORE_DIR="$RUNNER_TEMP/workspace-restore/$SOURCE_ARTIFACT_NAME"
-          test -s "$RESTORE_DIR/workspace.tar.gz" || {
-            echo "::error::Selected snapshot artifact is missing workspace.tar.gz."
-            exit 1
-          }
-          test -s "$RESTORE_DIR/opencode-data.tar.gz" || {
-            echo "::error::Selected snapshot artifact is missing opencode-data.tar.gz."
-            exit 1
-          }
-
-          # Verify every supplied archive before extracting anything. This
-          # prevents a partial restore from mixing old and new state.
-          for archive in "$RESTORE_DIR"/*.tar.gz; do
-            [ -e "$archive" ] || continue
-            tar -tzf "$archive" >/dev/null || {
-              echo "::error::Snapshot archive is corrupt: $archive"
-              exit 1
-            }
-          done
-
-          if [ -f "$RESTORE_DIR/snapshot-manifest.json" ]; then
-            python3 - "$RESTORE_DIR/snapshot-manifest.json" "$SOURCE_RUN_ID" "$SOURCE_ARTIFACT_NAME" <<'PY'
-          import json
-          import sys
-
-          manifest_path, expected_run_id, expected_artifact_name = sys.argv[1:4]
-          with open(manifest_path, encoding="utf-8") as handle:
-              manifest = json.load(handle)
-
-          actual_run_id = str(manifest.get("run_id", ""))
-          actual_artifact_name = str(manifest.get("artifact_name", ""))
-
-          if actual_run_id != expected_run_id:
-              raise SystemExit(
-                  f"Snapshot manifest run ID {actual_run_id!r} does not match "
-                  f"selected run ID {expected_run_id!r}"
-              )
-
-          if actual_artifact_name != expected_artifact_name:
-              raise SystemExit(
-                  f"Snapshot manifest artifact name {actual_artifact_name!r} "
-                  f"does not match selected artifact {expected_artifact_name!r}"
-              )
-
-          print(
-              "Snapshot manifest verified:",
-              f"run #{manifest.get('run_number', 'unknown')},",
-              f"commit {manifest.get('sha', 'unknown')},",
-              f"created {manifest.get('created_at', 'unknown')}",
-          )
-          PY
-          else
-            echo "Legacy snapshot detected (created before snapshot manifests were added)."
-          fi
-
-          # If this artifact supersedes a stale Drive restore, replace the
-          # restored directories instead of merging them. This prevents files
-          # deleted in the newer workspace from reappearing from Drive.
-          for target in \
-            "$RUNNER_TEMP/remote-workspace" \
-            "$RUNNER_TEMP/remote-projects" \
-            "$RUNNER_TEMP/remote-omx-home-data" \
-            "$RUNNER_TEMP/remote-omx-runs-data" \
-            "$RUNNER_TEMP/remote-opencode-data" \
-            "$RUNNER_TEMP/remote-opencode-config" \
-            "$RUNNER_TEMP/remote-claude-data" \
-            "$RUNNER_TEMP/remote-claude-json" \
-            "$RUNNER_TEMP/remote-codex-data" \
-            "$RUNNER_TEMP/remote-shell-state" \
-            "$RUNNER_TEMP/remote-herdr-config" \
-            "$RUNNER_TEMP/remote-herdr-worktrees" \
-            "$RUNNER_TEMP/remote-cargo-home" \
-            "$RUNNER_TEMP/remote-hermes-data"; do
-            mkdir -p "$target"
-            find "$target" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          done
-
-          if [ -f "$RESTORE_DIR/projects.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/projects.tar.gz" -C "$RUNNER_TEMP/remote-projects"
-            echo "Previous /home/remote/Projects restored."
-          else
-            echo "No previous Projects archive found; starting that directory empty."
-          fi
-
-          if [ -f "$RESTORE_DIR/omx-home-data.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/omx-home-data.tar.gz" -C "$RUNNER_TEMP/remote-omx-home-data"
-            echo "Previous home-level OMX state restored."
-          else
-            echo "No home-level OMX archive found; project-local .omx state will still restore with project archives."
-          fi
-
-          if [ -f "$RESTORE_DIR/workspace.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/workspace.tar.gz" \
-              -C "$RUNNER_TEMP/remote-workspace"
-            echo "Previous workspace restored."
-          else
-            echo "No workspace archive was present in the downloaded artifact."
-          fi
-
-          if [ -f "$RESTORE_DIR/opencode-data.tar.gz" ]; then
-            tar -xzf "$RESTORE_DIR/opencode-data.tar.gz" \
-              -C "$RUNNER_TEMP/remote-opencode-data"
-            echo "Previous OpenCode user data restored."
-          else
-            echo "No previous OpenCode data archive found; starting with an empty OpenCode data directory."
-          fi
-
-          for state in claude-data claude-json codex-data shell-state omx-runs-data opencode-config herdr-config herdr-worktrees cargo-home hermes-data; do
-            archive="$RESTORE_DIR/$state.tar.gz"
-            case "$state" in
-              claude-data) target="$RUNNER_TEMP/remote-claude-data" ;;
-              claude-json) target="$RUNNER_TEMP/remote-claude-json" ;;
-              codex-data) target="$RUNNER_TEMP/remote-codex-data" ;;
-              shell-state) target="$RUNNER_TEMP/remote-shell-state" ;;
-              omx-runs-data) target="$RUNNER_TEMP/remote-omx-runs-data" ;;
-              opencode-config) target="$RUNNER_TEMP/remote-opencode-config" ;;
-              herdr-config) target="$RUNNER_TEMP/remote-herdr-config" ;;
-              herdr-worktrees) target="$RUNNER_TEMP/remote-herdr-worktrees" ;;
-              cargo-home) target="$RUNNER_TEMP/remote-cargo-home" ;;
-              hermes-data) target="$RUNNER_TEMP/remote-hermes-data" ;;
-            esac
-
-            if [ -f "$archive" ]; then
-              tar -xzf "$archive" -C "$target"
-              echo "Restored $state."
-            else
-              echo "No previous $state archive found; starting fresh."
-            fi
-          done
+          bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$SOURCE_ARTIFACT_NAME"
 
       - name: Migrate Legacy Project and OMX Session Data
         if: always() && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
@@ -1330,7 +1100,7 @@ jobs:
           # Herdr saves its layout and session references on graceful server stop.
           # Closing panes lets agent CLIs flush their latest transcript/database writes
           # before the persistent directories are archived.
-          if docker exec linux-remote su - remote -s /bin/bash -c '
+          if timeout 60 docker exec linux-remote su - remote -s /bin/bash -c '
             if command -v herdr >/dev/null 2>&1; then
               herdr server stop
             else
@@ -1342,9 +1112,27 @@ jobs:
             echo "::notice::No active Herdr server was stopped; continuing with filesystem sync."
           fi
 
-          docker exec -u 0 linux-remote sync
+          timeout 60 docker exec -u 0 linux-remote sync || true
           sleep 2
           echo "Remote filesystem sync completed before snapshot."
+
+      - name: Quiesce Remote Writers Before Snapshot
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
+            echo "Remote container is unavailable; nothing to quiesce."
+            exit 0
+          fi
+
+          timeout 90 docker exec -i -u 0 linux-remote bash -s \
+            < "$GITHUB_WORKSPACE/.github/scripts/quiesce-writers.sh" \
+            || echo "::warning::Writer quiescing did not finish cleanly; staged snapshot validation remains mandatory."
+
+          docker exec -u 0 linux-remote pgrep -x sshd >/dev/null \
+            || echo "::warning::sshd is not running inside linux-remote."
+          pgrep -x tailscaled >/dev/null \
+            || echo "::warning::Host tailscaled is not running after quiesce."
 
       - name: Cleanup Generated Workspace and Cargo Build Caches
         id: cleanup
@@ -1461,8 +1249,7 @@ jobs:
                 -name out -o -path '*/.vercel/output' \
               \) -print -quit 2>/dev/null || true)"
             if [ -n "$LEFTOVER_BUILDS" ]; then
-              echo "::error::Generated build output remains after cleanup: $LEFTOVER_BUILDS"
-              exit 1
+              echo "::warning::Generated build output remains after cleanup (excluded from snapshot by the shared exclusions file): $LEFTOVER_BUILDS"
             fi
           done
 
@@ -1522,7 +1309,7 @@ jobs:
         id: snapshot
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
-        if: always() && steps.cleanup.outcome == 'success' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
+        if: always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
         run: |
@@ -1546,6 +1333,7 @@ jobs:
           SUCCESSFUL_ARCHIVES=()
           FAILED_ARCHIVES=()
           ARCHIVE_PAIRS=()
+          SNAPSHOT_DEADLINE=$(( $(date +%s) + ${SNAPSHOT_BUDGET_SECONDS:-720} ))
 
           record_archive() {
             local name="$1" source="$2"
@@ -1557,9 +1345,28 @@ jobs:
             shift 2
             local output="$RUNNER_TEMP/$name.tar.gz"
             local temporary="$output.tmp"
-            local started attempt staged_source="$source_dir"
+            local started attempt staged_source="$source_dir" rc
+            local exclusions_file=/dev/null
+            local stage_attempts=3
+            local -a TAR_EXCLUDES=()
+
+            if [ "\${1:-}" = "--build-excludes" ]; then
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
+              shift
+            fi
+            if [ "$name" = "opencode-data" ]; then stage_attempts=5; fi
+            mapfile -t TAR_EXCLUDES < <(
+              python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+                --exclusions "$exclusions_file" --print-tar-args
+            )
+
             started="$(date +%s)"
             rm -f "$output" "$temporary"
+            if [ "$(date +%s)" -ge "$SNAPSHOT_DEADLINE" ]; then
+              echo "::warning::Skipping $name: snapshot time budget exhausted."
+              FAILED_ARCHIVES+=("$name (time budget)")
+              return 0
+            fi
 
             echo "::group::Snapshot $name"
             echo "Source directory: $source_dir"
@@ -1570,23 +1377,26 @@ jobs:
               return 0
             fi
 
-            # Stage mutable agent state. Retry a bounded number of times, but
-            # never let one active database/object store abort other snapshots.
+            # Stage all mutable sources. Cargo home and shell-state are deliberately
+            # left unstaged; all other persistence roots are copied before archiving.
             case "$name" in
-              opencode-data|omx-runs-data|claude-data|codex-data|herdr-config|herdr-worktrees|hermes-data)
+              workspace|projects|omx-home-data|omx-runs-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
                 staged_source="$RUNNER_TEMP/snapshot-source-$name"
                 mkdir -p "$staged_source"
                 local staged=false
-                for attempt in 1 2 3; do
+                for attempt in $(seq 1 "$stage_attempts"); do
                   find "$staged_source" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || true
-                  if cp -a "$source_dir/." "$staged_source/"; then
+                  rc=0
+                  rsync -aH "\${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
+                  if [ "$rc" -eq 0 ]; then
                     staged=true
                     break
                   fi
-                  echo "::warning::Could not stage $name on attempt $attempt/3."
+                  echo "::warning::Could not stage $name on attempt $attempt/$stage_attempts (rsync exit $rc)."
                   sleep 2
                 done
                 if [ "$staged" != true ]; then
+                  rm -rf "$staged_source"
                   echo "::warning::Skipping $name: source remained unstable during staging."
                   FAILED_ARCHIVES+=("$name (staging failed)")
                   echo "::endgroup::"
@@ -1598,68 +1408,22 @@ jobs:
             local validated=false
             for attempt in 1 2 3; do
               rm -f "$temporary"
-              if tar "$@" -cf - -C "$staged_source" . |
-                   "$COMPRESSOR" "${COMPRESSOR_ARGS[@]}" > "$temporary"; then
-                if python3 - "$staged_source" "$temporary" <<'PY'
-          from pathlib import Path
-          import sys
-          import tarfile
-
-          source = Path(sys.argv[1])
-          archive = Path(sys.argv[2])
-          # Keep this list in sync with BUILD_OUTPUT_EXCLUDES above.
-          # GNU tar intentionally omits these generated build/cache paths, so
-          # they must not be treated as missing source entries by the audit.
-          excluded_dirs = {
-              "target", "node_modules", ".next", ".turbo", ".vite",
-              "dist", "build", "out",
-          }
-          expected = set()
-          for item in source.rglob("*"):
-              relative = item.relative_to(source)
-              parts = relative.parts
-              if any(part in excluded_dirs for part in parts):
-                  continue
-              if any(part.endswith(".tsbuildinfo") for part in parts):
-                  continue
-              if any(
-                  parts[index:index + 2] == (".vercel", "output")
-                  for index in range(len(parts) - 1)
-              ):
-                  continue
-              if item.is_file() or item.is_symlink():
-                  expected.add(relative.as_posix())
-          try:
-              with tarfile.open(archive, "r:gz") as handle:
-                  actual = set()
-                  for member in handle.getmembers():
-                      if member.isfile() or member.issym() or member.islnk():
-                          name = member.name
-                          while name.startswith("./"):
-                              name = name[2:]
-                          actual.add(name)
-              missing = expected - actual
-              if missing:
-                  print(
-                      f"Archive omitted {len(missing)} entries: "
-                      + ", ".join(sorted(missing)[:8]),
-                      file=sys.stderr,
-                  )
-                  raise SystemExit(1)
-          except (OSError, tarfile.TarError) as error:
-              print(f"Archive is unreadable: {error}", file=sys.stderr)
-              raise SystemExit(1)
-          print(f"Verified {len(expected)} files/symlinks.")
-          PY
-                then
+              if tar "\${TAR_EXCLUDES[@]}" -cf - -C "$staged_source" . |
+                   "$COMPRESSOR" "\${COMPRESSOR_ARGS[@]}" > "$temporary"; then
+                if python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+                  --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
                   mv "$temporary" "$output"
                   validated=true
                   break
                 fi
               fi
-              echo "::warning::Snapshot $name failed attempt $attempt/3; retrying."
+              echo "::warning::Snapshot $name failed archive/audit attempt $attempt/3; retrying."
               sleep 1
             done
+
+            if [ "$staged_source" != "$source_dir" ]; then
+              rm -rf "$staged_source"
+            fi
 
             if [ "$validated" = true ]; then
               SUCCESSFUL_ARCHIVES+=("$name")
@@ -1674,37 +1438,22 @@ jobs:
             return 0
           }
 
-          # Cleanup is primary; tar exclusions guard against outputs recreated
-          # during finalization. Keep source, .git metadata, manifests and lockfiles.
-          BUILD_OUTPUT_EXCLUDES=(
-            --exclude=target --exclude='*/target'
-            --exclude=node_modules --exclude='*/node_modules'
-            --exclude=.next --exclude='*/.next'
-            --exclude=.turbo --exclude='*/.turbo'
-            --exclude=.vite --exclude='*/.vite'
-            --exclude=dist --exclude='*/dist'
-            --exclude=build --exclude='*/build'
-            --exclude=out --exclude='*/out'
-            --exclude='*/.vercel/output'
-            --exclude='*.tsbuildinfo'
-          )
-
-          # Core workspace is important, but it follows the same isolated failure
-          # policy. We still require at least one successful archive overall.
-          snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" "${BUILD_OUTPUT_EXCLUDES[@]}"
-          snapshot_archive projects "$RUNNER_TEMP/remote-projects" "${BUILD_OUTPUT_EXCLUDES[@]}"
+          # One deadline reserves time for manifest generation, Drive and artifact upload.
+          # Small/high-value state first; large workspace and caches later.
+          snapshot_archive shell-state "$RUNNER_TEMP/remote-shell-state"
+          snapshot_archive claude-json "$RUNNER_TEMP/remote-claude-json"
+          snapshot_archive hermes-data "$RUNNER_TEMP/remote-hermes-data"
+          snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
+          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
+          snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
+          snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
+          snapshot_archive workspace "$RUNNER_TEMP/remote-workspace" --build-excludes
+          snapshot_archive projects "$RUNNER_TEMP/remote-projects" --build-excludes
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
           snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
-          snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" "${BUILD_OUTPUT_EXCLUDES[@]}"
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
-          snapshot_archive opencode-config "$RUNNER_TEMP/remote-opencode-config"
-          snapshot_archive claude-data "$RUNNER_TEMP/remote-claude-data"
-          snapshot_archive claude-json "$RUNNER_TEMP/remote-claude-json"
-          snapshot_archive codex-data "$RUNNER_TEMP/remote-codex-data"
-          snapshot_archive shell-state "$RUNNER_TEMP/remote-shell-state"
-          snapshot_archive herdr-config "$RUNNER_TEMP/remote-herdr-config"
+          snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" --build-excludes
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
-          snapshot_archive hermes-data "$RUNNER_TEMP/remote-hermes-data"
 
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then
             echo "::error::No persistence archive passed validation; refusing to publish an empty snapshot."
@@ -1755,6 +1504,8 @@ jobs:
 
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup
+        timeout-minutes: 12
+        continue-on-error: true
         if: always() && steps.snapshot.outputs.created == 'true' && steps.drive.outputs.enabled == 'true'
         env:
           DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
