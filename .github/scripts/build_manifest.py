@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tarfile
 import tempfile
 from datetime import datetime, timezone
@@ -128,7 +129,7 @@ for name in args.ok:
 
 if not good:
     print("::warning::No archive passed manifest revalidation; refusing to publish an empty snapshot.",
-          file=os.sys.stderr)
+          file=sys.stderr)
     raise SystemExit(2)
 
 carried_forward, rejected_carried = load_carried_forward(
