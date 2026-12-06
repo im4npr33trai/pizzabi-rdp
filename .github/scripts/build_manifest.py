@@ -73,6 +73,9 @@ for name in args.ok:
         except OSError:
             pass
 
+if not good:
+    raise SystemExit("No archive passed manifest revalidation; refusing to publish an empty snapshot")
+
 manifest = {
     "artifact_name": args.artifact_name,
     "runner_id": args.runner_id,
