@@ -146,7 +146,7 @@ for name in sorted(rejected_carried):
 
 if not good:
     print("::warning::Carry-forward revalidation left no valid archive; refusing to publish an empty snapshot.",
-          file=os.sys.stderr)
+          file=sys.stderr)
     raise SystemExit(2)
 # If final manifest revalidation rejected a carried archive, do not report that
 # component as carried forward; retain only its original failure reason.
