@@ -1471,8 +1471,8 @@ jobs:
             --artifact-name "linux-remote-workspace-$RUNNER_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --sha "$GITHUB_SHA" \
             --ref "$GITHUB_REF" \
-            --ok "\${SUCCESSFUL_ARCHIVES[@]}" \
-            --failed "\${FAILED_ARCHIVES[@]}"
+            --ok "${SUCCESSFUL_ARCHIVES[@]}" \
+            --failed "${FAILED_ARCHIVES[@]}"
 
           echo "::group::Snapshot summary"
           printf 'Successful archives (%s):\n' "${#SUCCESSFUL_ARCHIVES[@]}"
