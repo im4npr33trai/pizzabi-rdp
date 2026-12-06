@@ -1555,18 +1555,12 @@ jobs:
                 rm -f "$RUNNER_TEMP/$failed_name.tar.gz" "$RUNNER_TEMP/.$failed_name.carry-forward.tmp"
               fi
             done
-            : > "$SUCCESSFUL_FILE"
-            : > "$FAILED_FILE"
-            if [ "${#SUCCESSFUL_ARCHIVES[@]}" -gt 0 ]; then
-              printf '%s\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$SUCCESSFUL_FILE"
-            fi
-            if [ "${#FAILED_ARCHIVES[@]}" -gt 0 ]; then
-              printf '%s\n' "${FAILED_ARCHIVES[@]}" > "$FAILED_FILE"
-            fi
-            printf '{}\n' > "$CARRIED_FORWARD_FILE"
+            # Keep the original shell arrays; never reload partially written helper output.
+            CARRIED_FORWARD_FILE="$RUNNER_TEMP/carry-forward-disabled-$GITHUB_RUN_ID.json"
+          else
+            mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
+            mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
           fi
-          mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
-          mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
 
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then
             echo "::error::No persistence archive passed validation; refusing to publish an empty snapshot."
