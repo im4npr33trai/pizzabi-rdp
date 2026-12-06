@@ -1607,11 +1607,28 @@ jobs:
 
           source = Path(sys.argv[1])
           archive = Path(sys.argv[2])
-          expected = {
-              item.relative_to(source).as_posix()
-              for item in source.rglob("*")
-              if item.is_file() or item.is_symlink()
+          # Keep this list in sync with BUILD_OUTPUT_EXCLUDES above.
+          # GNU tar intentionally omits these generated build/cache paths, so
+          # they must not be treated as missing source entries by the audit.
+          excluded_dirs = {
+              "target", "node_modules", ".next", ".turbo", ".vite",
+              "dist", "build", "out",
           }
+          expected = set()
+          for item in source.rglob("*"):
+              relative = item.relative_to(source)
+              parts = relative.parts
+              if any(part in excluded_dirs for part in parts):
+                  continue
+              if any(part.endswith(".tsbuildinfo") for part in parts):
+                  continue
+              if any(
+                  parts[index:index + 2] == (".vercel", "output")
+                  for index in range(len(parts) - 1)
+              ):
+                  continue
+              if item.is_file() or item.is_symlink():
+                  expected.add(relative.as_posix())
           try:
               with tarfile.open(archive, "r:gz") as handle:
                   actual = set()
