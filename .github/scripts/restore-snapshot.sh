@@ -48,7 +48,7 @@ else
 fi
 
 verify_checksum() {
-  python3 - "$RESTORE_DIR/checksums.sha256" "$1" "$2" <<'PY'
+  python3 - "$RESTORE_DIR/checksums.sha256" "$2" "$3" <<'PY'
 import hashlib, re, sys
 checksums, path, checksum_name = sys.argv[1:4]
 expected = None
