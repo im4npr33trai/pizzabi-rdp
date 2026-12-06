@@ -37,7 +37,11 @@ module.exports = async function selectPreviousRunnerArtifact({ github, context, 
   // Strict pinned mode means never advance to rolling artifacts.
   if (mode === "pinned" && driveRestored) {
     clearArtifactSelection();
-    core.notice("Google Drive snapshot is valid; keeping the restored Drive state.");
+    core.notice(
+      driveRestoreIncomplete
+        ? "Pinned mode: retaining the successfully restored Drive components; rolling artifact fallback is disabled."
+        : "Google Drive snapshot is valid; keeping the restored Drive state."
+    );
     return;
   }
   
