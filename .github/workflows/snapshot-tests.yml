@@ -7,11 +7,13 @@ on:
     paths:
       - ".github/scripts/**"
       - "tests/snapshot/**"
+      - ".github/workflows/arch-remote.yml"
       - ".github/workflows/snapshot-tests.yml"
   pull_request:
     paths:
       - ".github/scripts/**"
       - "tests/snapshot/**"
+      - ".github/workflows/arch-remote.yml"
       - ".github/workflows/snapshot-tests.yml"
   workflow_dispatch:
 
