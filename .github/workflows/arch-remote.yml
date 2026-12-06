@@ -259,7 +259,8 @@ jobs:
           )"
 
           if ! bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
-            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" "$RUNNER_TEMP/drive-restore-summary.txt"; then
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" \
+            "$RUNNER_TEMP/drive-restore-summary.txt" "$RUNNER_TEMP/drive-restore-verified.txt"; then
             echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
             rm -rf "$RESTORE_DIR"
             exit 0
@@ -325,6 +326,9 @@ jobs:
           SOURCE_ARTIFACT_CREATED_AT: ${{ steps.previous.outputs.artifact_created_at }}
           SOURCE_RUN_ATTEMPT: ${{ steps.previous.outputs.run_attempt }}
           SOURCE_HEAD_SHA: ${{ steps.previous.outputs.head_sha }}
+          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
+          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
+          DRIVE_RESTORED_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
         run: |
           set -euo pipefail
 
@@ -335,8 +339,17 @@ jobs:
           echo "Source commit: $SOURCE_HEAD_SHA"
 
           RESTORE_DIR="$RUNNER_TEMP/workspace-restore/$SOURCE_ARTIFACT_NAME"
+          SKIP_DRIVE_RESTORED_ARGS=()
+          if [[ "$DRIVE_RESTORE_INCOMPLETE" == "true" && \
+                "$SOURCE_RUN_ID" == "$DRIVE_RESTORED_RUN_ID" && \
+                -s "$DRIVE_RESTORED_VERIFIED_FILE" ]]; then
+            SKIP_DRIVE_RESTORED_ARGS=( "$DRIVE_RESTORED_VERIFIED_FILE" )
+            echo "Matching artifact selected after a partial Drive restore; already-restored Drive components will not be replaced."
+          fi
           bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
-            "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$SOURCE_ARTIFACT_NAME"
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$SOURCE_ARTIFACT_NAME" \
+            "$RUNNER_TEMP/artifact-restore-summary.txt" "$RUNNER_TEMP/artifact-restore-verified.txt" \
+            "${SKIP_DRIVE_RESTORED_ARGS[@]}"
 
       - name: Migrate Legacy Project and OMX Session Data
         if: always() && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
@@ -1337,8 +1350,19 @@ jobs:
         if: always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          CARRY_FORWARD_MAX_GENERATION: ${{ vars.CARRY_FORWARD_MAX_GENERATION || '3' }}
+          ARTIFACT_RESTORE_DIR: ${{ runner.temp }}/workspace-restore/${{ steps.previous.outputs.artifact_name }}
+          DRIVE_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/drive-restore-summary.txt
+          DRIVE_RESTORE_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
+          ARTIFACT_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/artifact-restore-summary.txt
+          ARTIFACT_RESTORE_VERIFIED_FILE: ${{ runner.temp }}/artifact-restore-verified.txt
         run: |
           set -euo pipefail
+          cleanup_snapshot_restore_sources() {
+            rm -rf "$RUNNER_TEMP/google-drive-restore" "$RUNNER_TEMP/workspace-restore"
+          }
+          trap cleanup_snapshot_restore_sources EXIT
+
           if [ ! -d "$RUNNER_TEMP/remote-workspace" ]; then
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1358,7 +1382,7 @@ jobs:
           SUCCESSFUL_ARCHIVES=()
           FAILED_ARCHIVES=()
           ARCHIVE_PAIRS=()
-          SNAPSHOT_DEADLINE=$(( $(date +%s) + ${SNAPSHOT_BUDGET_SECONDS:-720} ))
+          SNAPSHOT_DEADLINE=$(( $(date +%s) + ${SNAPSHOT_BUDGET_SECONDS:-600} ))
 
           record_archive() {
             local name="$1" source="$2"
@@ -1496,6 +1520,39 @@ jobs:
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" --build-excludes
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
 
+          # Carry forward only archives the restore helper actually verified and installed.
+          SUCCESSFUL_FILE="$RUNNER_TEMP/snapshot-current-successful.txt"
+          FAILED_FILE="$RUNNER_TEMP/snapshot-current-failed.txt"
+          CARRIED_FORWARD_FILE="$RUNNER_TEMP/snapshot-carried-forward.json"
+          : > "$SUCCESSFUL_FILE"
+          : > "$FAILED_FILE"
+          if [ "${#SUCCESSFUL_ARCHIVES[@]}" -gt 0 ]; then
+            printf '%s\\n' "${SUCCESSFUL_ARCHIVES[@]}" > "$SUCCESSFUL_FILE"
+          fi
+          if [ "${#FAILED_ARCHIVES[@]}" -gt 0 ]; then
+            printf '%s\\n' "${FAILED_ARCHIVES[@]}" > "$FAILED_FILE"
+          fi
+          printf '{}\\n' > "$CARRIED_FORWARD_FILE"
+
+          if ! python3 "$GITHUB_WORKSPACE/.github/scripts/carry_forward.py" \
+            --snapshot-dir "$RUNNER_TEMP" \
+            --successful-file "$SUCCESSFUL_FILE" \
+            --failed-file "$FAILED_FILE" \
+            --carried-forward-file "$CARRIED_FORWARD_FILE" \
+            --restore-script "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
+            --max-generation "${CARRY_FORWARD_MAX_GENERATION:-3}" \
+            --drive-dir "$RUNNER_TEMP/google-drive-restore" \
+            --drive-summary "$DRIVE_RESTORE_SUMMARY_FILE" \
+            --drive-verified "$DRIVE_RESTORE_VERIFIED_FILE" \
+            --artifact-dir "$ARTIFACT_RESTORE_DIR" \
+            --artifact-summary "$ARTIFACT_RESTORE_SUMMARY_FILE" \
+            --artifact-verified "$ARTIFACT_RESTORE_VERIFIED_FILE"; then
+            echo "::warning::Carry-forward helper failed; continuing with archives produced in this run."
+            printf '{}\\n' > "$CARRIED_FORWARD_FILE"
+          fi
+          mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
+          mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
+
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then
             echo "::error::No persistence archive passed validation; refusing to publish an empty snapshot."
             echo "created=false" >> "$GITHUB_OUTPUT"
@@ -1512,7 +1569,29 @@ jobs:
             --sha "$GITHUB_SHA" \
             --ref "$GITHUB_REF" \
             --ok "${SUCCESSFUL_ARCHIVES[@]}" \
-            --failed "${FAILED_ARCHIVES[@]}"
+            --failed "${FAILED_ARCHIVES[@]}" \
+            --carried-forward-file "$CARRIED_FORWARD_FILE"
+
+          echo "::group::Carried forward"
+          python3 - "$CARRIED_FORWARD_FILE" "$RUNNER_TEMP" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          metadata_path, snapshot_root = map(Path, sys.argv[1:3])
+          carried = json.loads(metadata_path.read_text(encoding="utf-8"))
+          if not carried:
+              print("  None")
+          for name, item in sorted(carried.items()):
+              size = (snapshot_root / f"{name}.tar.gz").stat().st_size
+              print(
+                  f"  {name}: source={item['source']} "
+                  f"source_run_id={item['source_run_id']} "
+                  f"original_run_id={item['original_run_id']} "
+                  f"generation={item['generation']} size_bytes={size} "
+                  f"sha256={item['sha256']}"
+              )
+          PY
+          echo "::endgroup::"
 
           echo "::group::Snapshot summary"
           printf 'Successful archives (%s):\n' "${#SUCCESSFUL_ARCHIVES[@]}"
