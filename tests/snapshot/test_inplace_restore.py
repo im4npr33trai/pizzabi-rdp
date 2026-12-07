@@ -167,7 +167,7 @@ class MountVisibilityTests(unittest.TestCase):
     def test_incomplete_rollback_is_fatal_for_drive_and_artifact_restore(self):
         content = WORKFLOW.read_text(encoding="utf-8")
         drive_start = content.index("      - name: Restore Google Drive Snapshot")
-        drive_end = content.index("\\n      - name:", drive_start + 10)
+        drive_end = content.index("\n      - name:", drive_start + 10)
         drive = content[drive_start:drive_end]
         artifact_start = content.index("      - name: Restore Previous Workspace")
         artifact_end = content.index("      - name: Verify Restored Bind Mount Visibility", artifact_start)
