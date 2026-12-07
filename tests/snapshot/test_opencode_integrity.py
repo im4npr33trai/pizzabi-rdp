@@ -259,11 +259,14 @@ class WorkflowReadOnlyStagingTests(unittest.TestCase):
         self.assertLess(stop, quiesce)
         self.assertLess(quiesce, snapshot)
         self.assertIn("'(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'", content)
-        stage = content[content.index("          snapshot_archive() {"):snapshot]
+        snapshot_step = content[snapshot:content.index("\\n      - name:", snapshot + 10)]
+        stage_start = snapshot_step.index("          snapshot_archive() {")
+        stage = snapshot_step[stage_start:]
         self.assertIn('rsync -aH "${RSYNC_EXCLUDES[@]}" "$source_dir/" "$staged_source/"', stage)
         self.assertNotIn("rsync --remove-source-files", stage)
-        self.assertIn("snapshot-source-opencode-data", stage)
-        self.assertIn("snapshot-source-opencode-config", stage)
+        self.assertIn("opencode-data|opencode-config", stage)
+        self.assertIn('staged_source="$RUNNER_TEMP/snapshot-source-$name"', stage)
+        self.assertIn('check_sqlite_integrity.py" "$staged_source"', stage)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

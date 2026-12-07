@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-SQLITE_MAGIC = b"SQLite format 3\\x00"
+SQLITE_MAGIC = b"SQLite format 3" + bytes((0,))
 SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".db3"}
 
 def database_candidates(root: Path) -> list[Path]:
