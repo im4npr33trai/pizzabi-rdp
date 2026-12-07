@@ -164,6 +164,19 @@ class MountVisibilityTests(unittest.TestCase):
             self.assertIn("Mount visibility mismatch", result.stdout + result.stderr)
             self.assertEqual(list(host_dir.iterdir()), [])
 
+    def test_incomplete_rollback_is_fatal_for_drive_and_artifact_restore(self):
+        content = WORKFLOW.read_text(encoding="utf-8")
+        drive_start = content.index("      - name: Restore Google Drive Snapshot")
+        drive_end = content.index("\\n      - name:", drive_start + 10)
+        drive = content[drive_start:drive_end]
+        artifact_start = content.index("      - name: Restore Previous Workspace")
+        artifact_end = content.index("      - name: Verify Restored Bind Mount Visibility", artifact_start)
+        artifact = content[artifact_start:artifact_end]
+        self.assertIn('DRIVE_RESTORE_STATUS" -eq 2', drive)
+        self.assertIn("exit 2", drive)
+        self.assertIn('RESTORE_STATUS" -eq 2', artifact)
+        self.assertIn("exit 2", artifact)
+
     def test_all_post_restore_services_and_migrations_require_mount_visibility(self):
         content = WORKFLOW.read_text(encoding="utf-8")
         for name in (

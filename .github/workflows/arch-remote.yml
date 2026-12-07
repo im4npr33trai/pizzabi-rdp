@@ -782,9 +782,17 @@ jobs:
           PY
           )"
 
-          if ! bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
+          DRIVE_RESTORE_STATUS=0
+          if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
             "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" \
             "$RUNNER_TEMP/drive-restore-summary.txt" "$RUNNER_TEMP/drive-restore-verified.txt"; then
+            :
+          else
+            DRIVE_RESTORE_STATUS=$?
+            if [ "$DRIVE_RESTORE_STATUS" -eq 2 ]; then
+              echo "::error::FATAL: Google Drive restore rollback was incomplete. The external rollback copy was retained under RUNNER_TEMP; stopping before artifact fallback, services, or snapshot."
+              exit 2
+            fi
             echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
             rm -rf "$RESTORE_DIR"
             exit 0
@@ -930,6 +938,7 @@ jobs:
               echo "Matching artifact selected after partial Drive restore; already-restored Drive components will be preserved."
             fi
 
+            RESTORE_STATUS=0
             if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh"               "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$ARTIFACT_NAME"               "$SUMMARY_FILE" "$VERIFIED_FILE" "${SKIP_DRIVE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
               RESTORE_SUCCEEDED=true
               # Keep the exact verified artifact extraction available until carry-forward
@@ -950,6 +959,11 @@ jobs:
               echo "::endgroup::"
               break
             else
+              RESTORE_STATUS=$?
+              if [ "$RESTORE_STATUS" -eq 2 ]; then
+                echo "::error::FATAL: Artifact restore rollback was incomplete. The external rollback copy was retained under RUNNER_TEMP; refusing to try another candidate or start session services."
+                exit 2
+              fi
               LAST_FAILURE="$(tail -n 1 "$LOG_FILE" 2>/dev/null || echo 'Restore command failed without a diagnostic.')"
               RESTORE_DETAILS="format: unavailable; restored: 0; skipped: 0"
               if [ -s "$SUMMARY_FILE" ]; then
