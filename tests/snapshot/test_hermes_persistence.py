@@ -260,14 +260,28 @@ class HermesPersistenceTests(unittest.TestCase):
 
         wrapper = self.root / "bin"
         wrapper.mkdir()
-        mv = wrapper / "mv"
-        mv.write_text(
-            "#!/usr/bin/env bash\n"
-            "if [[ \"$1\" == */payload && \"$2\" == */remote-hermes-data ]]; then exit 1; fi\n"
-            "exec /bin/mv \"$@\"\n",
+        python = wrapper / "python3"
+        python.write_text(
+            "#!/usr/bin/python3\\n"
+            "import os, runpy, sys\\n"
+            "from pathlib import Path\\n"
+            "if len(sys.argv) > 1 and sys.argv[1].endswith('/replace_directory_contents.py'):\\n"
+            "    original = os.replace\\n"
+            "    def fail_promotion_once(source, destination):\\n"
+            "        source_path = Path(source)\\n"
+            "        destination_path = Path(destination)\\n"
+            "        if (source_path.parent.name == 'payload' and\\n"
+            "                destination_path.parent.name == 'remote-hermes-data' and\\n"
+            "                source_path.name == 'sessions'):\\n"
+            "            raise OSError('synthetic in-place promotion failure')\\n"
+            "        return original(source, destination)\\n"
+            "    os.replace = fail_promotion_once\\n"
+            "    runpy.run_path(sys.argv[1], run_name='__main__')\\n"
+            "else:\\n"
+            "    os.execv('/usr/bin/python3', ['python3', *sys.argv[1:]])\\n",
             encoding="utf-8",
         )
-        mv.chmod(0o755)
+        python.chmod(0o755)
         result = subprocess.run(
             ["bash", str(RESTORE), str(source), str(target), "44", "artifact-44",
              str(self.root / "rollback-summary"), str(self.root / "rollback-verified")],

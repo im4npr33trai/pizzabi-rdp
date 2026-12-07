@@ -962,6 +962,29 @@ jobs:
           fi
           echo "Snapshot restore completed successfully."
 
+      - name: Verify Restored Bind Mount Visibility
+        id: mount_check_after_restore
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
+            "$RUNNER_TEMP/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
+            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
+            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
+            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
+            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
+            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
+            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
+
       - name: Migrate Legacy Project and OMX Session Data
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure') }}
         run: |
@@ -998,28 +1021,6 @@ jobs:
           rm -rf "$MIGRATION_ROOT"
           echo "Legacy session migration bundle processed."
 
-
-      - name: Verify Restored Bind Mount Visibility
-        id: mount_check_after_restore
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
-        run: |
-          set -euo pipefail
-          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
-            "$RUNNER_TEMP/remote-workspace=/workspace" \
-            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
-            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
-            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
-            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
-            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
-            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
-            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
-            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
-            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
-            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
-            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
-            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
-            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
-          echo "passed=true" >> "$GITHUB_OUTPUT"
 
       - name: Restore Ownership and Start Session Services
         id: services

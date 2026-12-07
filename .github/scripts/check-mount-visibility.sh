@@ -44,8 +44,7 @@ for mapping in "$@"; do
 
   token_host="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   printf '%s' "$token_host" > "$host_file"
-  observed="$(docker exec "$container" cat "$host_file" 2>/dev/null || true)"
-  # The path must be read through the container mount, not the host pathname.
+  # Read through the container's mount, not by referring to the host path.
   observed="$(docker exec "$container" cat "$container_dir/$token_name.host" 2>/dev/null || true)"
   if [ "$observed" != "$token_host" ]; then
     echo "::error::Mount visibility mismatch: host write is not visible inside container at $container_dir."
