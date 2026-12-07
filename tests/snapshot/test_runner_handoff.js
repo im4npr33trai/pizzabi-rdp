@@ -75,7 +75,11 @@ async function testConcurrencyGuard() {
   });
   assert.equal(duplicate.allowed, false);
   assert.equal(duplicate.reason, "successor_already_registered");
-  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(123)] } });
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [
+    { id: 103, status: "completed", path: ".github/workflows/unrelated.yml",
+      run_name: "Pizzabi handoff from 123" },
+    active(123),
+  ] } });
   const child = await guardRunnerSession({
     github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
   });
