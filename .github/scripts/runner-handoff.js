@@ -25,7 +25,6 @@ async function guardRunnerSession({ github, context, core, runnerId, predecessor
     owner: context.repo.owner,
     repo: context.repo.repo,
     workflow_id: "arch-remote.yml",
-    branch: branchFromRef(context.ref),
     per_page: 100,
   });
   const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];

@@ -48,6 +48,7 @@ jobs:
           node --check .github/scripts/dispatch-next-runner.js
           node tests/snapshot/test_artifact_selector.js
           node tests/snapshot/test_runner_handoff.js
+          node tests/snapshot/test_runner_handoff.js
 
       - name: Compile Python scripts
         shell: bash
