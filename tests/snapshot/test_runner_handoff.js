@@ -96,38 +96,101 @@ async function testGateOutcomes() {
 }
 async function testConcurrencyGuard() {
   let output = {};
-  const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {} };
-  const active = (id) => ({ id, run_number: id, status: "in_progress",
-    path: ".github/workflows/arch-remote.yml" });
+  let visibleSummary = "";
+  const core = {
+    setOutput: (k,v) => { output[k] = v; },
+    notice(message) { visibleSummary += message + "\\n"; },
+    warning(message) { visibleSummary += message + "\\n"; },
+    summary: {
+      addHeading(value) { visibleSummary += value + "\\n"; return this; },
+      addRaw(value) { visibleSummary += value; return this; },
+      addEOL() { return this; },
+      async write() {},
+    },
+  };
+  const active = (id, extra = {}) => ({
+    id, run_number: id, status: "in_progress",
+    path: ".github/workflows/arch-remote.yml",
+    created_at: "2026-12-07T16:00:00.000Z",
+    ...extra,
+  });
   const api = githubFor({});
+  const contextFor = (runId) => ({ ...context, runId });
+
+  // Manual dispatch conflicts with a live session and is visibly rejected when
+  // overlap mode is enabled. With overlap disabled GitHub concurrency queues it.
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(101)] } });
-  const manual = await guardRunnerSession({ github: api, context, core, runnerId: "pizzabi-remote-01" });
+  const manual = await guardRunnerSession({
+    github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
+    overlapEnabled: true,
+  });
   assert.equal(manual.allowed, false);
-  api.rest.actions.listWorkflowRuns = async () => ({
-    data: { workflow_runs: [{
-      id: 102, status: "completed", path: ".github/workflows/arch-remote.yml",
-      display_title: "Pizzabi handoff from 123",
-    }] },
-  });
-  const duplicate = await guardRunnerSession({
-    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
-  });
-  assert.equal(duplicate.allowed, false);
-  assert.equal(duplicate.reason, "successor_already_registered");
+  assert.equal(manual.reason, "independent_session_already_active");
+  assert.match(visibleSummary, /Manual\/independent dispatches are rejected/);
+  assert.equal(output.allowed, "false");
+
+  // Ignore completed duplicate markers and unrelated workflows. The declared
+  // predecessor may remain active while its deterministic child is prepared.
+  visibleSummary = "";
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [
-    { id: 103, status: "completed", path: ".github/workflows/unrelated.yml",
-      run_name: "Pizzabi handoff from 123" },
+    { id: 80, status: "completed", path: ".github/workflows/arch-remote.yml",
+      display_title: "Pizzabi handoff from 123" },
+    { id: 81, status: "in_progress", path: ".github/workflows/unrelated.yml",
+      display_title: "Pizzabi handoff from 123" },
     active(123),
   ] } });
   const child = await guardRunnerSession({
-    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123",
   });
   assert.equal(child.allowed, true);
-  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(123), active(124)] } });
-  const third = await guardRunnerSession({
-    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+  assert.equal(child.reason, "no_conflicting_session");
+
+  // Two simultaneous active successors are resolved by lowest numeric run ID.
+  const siblingRuns = [
+    active(123),
+    active(205, { display_title: "Pizzabi handoff from 123" }),
+    active(204, { run_name: "Pizzabi handoff from 123" }),
+    { id: 190, status: "completed", path: ".github/workflows/arch-remote.yml",
+      display_title: "Pizzabi handoff from 123" },
+    { id: 203, status: "in_progress", path: ".github/workflows/unrelated.yml",
+      display_title: "Pizzabi handoff from 123" },
+  ];
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: siblingRuns } });
+  const winner = await guardRunnerSession({
+    github: api, context: contextFor(204), core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123",
   });
-  assert.equal(third.allowed, false);
+  assert.equal(winner.allowed, true);
+  assert.equal(winner.reason, "deterministic_duplicate_successor_winner");
+  assert.equal(winner.electedSuccessorRunId, "204");
+
+  visibleSummary = "";
+  const loser = await guardRunnerSession({
+    github: api, context: contextFor(205), core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123",
+  });
+  assert.equal(loser.allowed, false);
+  assert.equal(loser.reason, "duplicate_successor_not_elected");
+  assert.equal(loser.electedSuccessorRunId, "204");
+  assert.match(visibleSummary, /lowest active run ID/);
+
+  // A run older than the stale threshold remains blocked but gets actionable
+  // visibility. The guard never calls cancelWorkflowRun or bypasses the lock.
+  visibleSummary = "";
+  const nowMs = Date.parse("2026-12-07T17:00:00.000Z");
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [
+    active(111, { created_at: "2026-12-07T08:00:00.000Z" }),
+  ] } });
+  const stale = await guardRunnerSession({
+    github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
+    staleAfterSeconds: 3600, now: () => nowMs,
+  });
+  assert.equal(stale.allowed, false);
+  assert.equal(stale.reason, "active_session_stale");
+  assert.deepEqual(stale.staleRunIds, ["111"]);
+  assert.match(visibleSummary, /no automatic cancellation or takeover/);
+  assert.match(visibleSummary, /manually resolve the stale GitHub run/);
 }
 async function testDispatchIdempotency() {
   const marker = "Pizzabi handoff from 123";
