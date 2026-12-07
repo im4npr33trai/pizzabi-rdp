@@ -55,7 +55,12 @@ def inspect_archive(path: str | Path) -> tuple[list[tarfile.TarInfo], set[str], 
     return members, seen, absolute_symlinks
 
 
-def validate_archive(path: str | Path, destination: str | Path | None = None) -> tuple[set[str], int]:
+def validate_archive(
+    path: str | Path,
+    destination: str | Path | None = None,
+    *,
+    skip_top_level: set[str] | tuple[str, ...] | list[str] = (),
+) -> tuple[set[str], int]:
     members, names, absolute_symlinks = inspect_archive(path)
     if destination is None:
         return names, absolute_symlinks
@@ -76,11 +81,20 @@ def validate_archive(path: str | Path, destination: str | Path | None = None) ->
         final_path = root / name
         if final_path.is_symlink():
             raise ValueError("destination member would overwrite an existing symlink")
+    # Validate the complete archive above, including skipped legacy members.
+    # Skipping affects extraction only; checksum and path safety still apply.
+    skipped = set(skip_top_level)
+    extract_members = []
+    for member in members:
+        normalized = _member_name(member.name)
+        top_level = normalized.split("/", 1)[0] if normalized not in ("", ".") else ""
+        if top_level not in skipped:
+            extract_members.append(member)
     with tarfile.open(path, "r:gz") as archive:
         def safe_filter(member: tarfile.TarInfo, destination_path: str) -> tarfile.TarInfo:
             _member_name(member.name)
             # Header relationships were checked as a complete set above. Keep
             # symlink targets unchanged, including absolute targets.
             return member
-        archive.extractall(path=root, members=members, filter=safe_filter)
+        archive.extractall(path=root, members=extract_members, filter=safe_filter)
     return names, absolute_symlinks

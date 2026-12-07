@@ -1426,6 +1426,21 @@ jobs:
               "$RUNNER_TEMP/remote-hermes-data" || true
           fi
 
+          echo "Hermes layout inventory before snapshot (sizes only; no credential contents are printed):"
+          du -sh "$RUNNER_TEMP/remote-hermes-data" \
+            "$RUNNER_TEMP/remote-hermes-data/hermes-agent" 2>/dev/null || true
+          for entry in "$RUNNER_TEMP/remote-hermes-data"/* "$RUNNER_TEMP/remote-hermes-data"/.[!.]*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [ "$(basename "$entry")" = "hermes-agent" ] && continue
+            du -sh "$entry" 2>/dev/null || true
+          done
+          if [ -d "$RUNNER_TEMP/remote-hermes-data/hermes-agent/.git" ]; then
+            echo "Hermes source checkout detected at ~/.hermes/hermes-agent."
+            git -C "$RUNNER_TEMP/remote-hermes-data/hermes-agent" remote get-url origin 2>/dev/null || true
+          else
+            echo "::warning::Expected Hermes source checkout was not detected; inspect Hermes layout inventory."
+          fi
+
           echo "Cleanup finished. Project sources and installed tools are retained."
 
       - name: Create Workspace Snapshot
@@ -1485,15 +1500,22 @@ jobs:
             local exclusions_file=/dev/null
             local stage_attempts=3
             local -a TAR_EXCLUDES=()
+            local -a RSYNC_EXCLUDES=()
 
             if [ "${1:-}" = "--build-excludes" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
               shift
+            elif [ "$name" = "hermes-data" ]; then
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
             if [ "$name" = "opencode-data" ]; then stage_attempts=5; fi
             mapfile -t TAR_EXCLUDES < <(
               python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
-                --exclusions "$exclusions_file" --print-tar-args
+                --exclusions "$exclusions_file" --component "$name" --print-tar-args
+            )
+            mapfile -t RSYNC_EXCLUDES < <(
+              python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+                --exclusions "$exclusions_file" --component "$name" --print-rsync-args
             )
 
             started="$(date +%s)"
@@ -1534,7 +1556,7 @@ jobs:
                   [ "$remaining" -gt 0 ] || break
                   rc=0
                   timeout --signal=TERM --kill-after=5s "${remaining}s" \
-                    rsync -aH "${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
+                    rsync -aH "${RSYNC_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
                   if [ "$rc" -eq 0 ]; then
                     staged=true
                     break
@@ -1564,7 +1586,7 @@ jobs:
                 remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
                 if [ "$remaining" -gt 0 ] && timeout --signal=TERM --kill-after=5s "${remaining}s" \
                   python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
-                    --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
+                    --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file" --component "$name"; then
                   if mv "$temporary" "$output"; then
                     validated=true
                     break

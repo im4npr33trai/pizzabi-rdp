@@ -58,5 +58,21 @@ jobs:
           done < <(find . -type f -name '*.py' -not -path './.git/*' -print0)
           echo "Compiled $checked Python scripts."
 
+      - name: Validate workflow YAML
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+          for path in (
+              Path(".github/workflows/arch-remote.yml"),
+              Path(".github/workflows/snapshot-tests.yml"),
+          ):
+              with path.open(encoding="utf-8") as handle:
+                  node = yaml.compose(handle, Loader=yaml.BaseLoader)
+              if node is None:
+                  raise SystemExit(f"Empty workflow: {path}")
+              print(f"YAML syntax OK: {path}")
+          PY
+
       - name: Run isolated snapshot carry-forward tests
         run: python3 -m unittest discover -s tests/snapshot -p 'test_*.py' -v

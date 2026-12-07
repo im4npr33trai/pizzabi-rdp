@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Isolated component-scoped Hermes snapshot and restore regression tests."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / ".github/scripts"
+RESTORE = SCRIPTS / "restore-snapshot.sh"
+EXCLUSIONS = SCRIPTS / "snapshot-exclusions.txt"
+AUDIT = SCRIPTS / "audit_archive.py"
+
+
+def make_archive(path: Path, members):
+    with tarfile.open(path, "w:gz") as archive:
+        for name, value in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(value)
+            archive.addfile(info, io.BytesIO(value))
+
+
+def digest(path: Path) -> str:
+    value = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            value.update(chunk)
+    return value.hexdigest()
+
+
+def snapshot(root: Path, run_id="42"):
+    root.mkdir(parents=True, exist_ok=True)
+    archive = root / "hermes-data.tar.gz"
+    make_archive(archive, [
+        ("config.yaml", b"restored-config"),
+        ("sessions/session.json", b"restored-session"),
+        ("hermes-agent/old.py", b"legacy-code"),
+    ])
+    manifest = {
+        "artifact_name": f"artifact-{run_id}",
+        "runner_id": "runner",
+        "run_id": run_id,
+        "run_number": run_id,
+        "run_attempt": "1",
+        "sha": "deadbeef",
+        "ref": "refs/heads/Singh",
+        "created_at": "2026-12-07T00:00:00Z",
+        "successful_archives": ["hermes-data"],
+        "failed_archives": [],
+        "carried_forward": {},
+    }
+    manifest_path = root / "snapshot-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "checksums.sha256").write_text(
+        f"{digest(manifest_path)}  snapshot-manifest.json\n"
+        f"{digest(archive)}  hermes-data.tar.gz\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+class HermesPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="hermes-snapshot-")
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_audit(self, source: Path, archive: Path):
+        return subprocess.run(
+            ["python3", str(AUDIT), "--source", str(source),
+             "--archive", str(archive), "--exclusions", str(EXCLUSIONS),
+             "--component", "hermes-data"],
+            text=True, capture_output=True, check=False,
+        )
+
+    def test_exclusion_is_component_root_anchored_and_shared_by_stage_tar_audit(self):
+        source = self.root / "source"
+        (source / "hermes-agent").mkdir(parents=True)
+        (source / "nested" / "hermes-agent").mkdir(parents=True)
+        (source / "hermes-agent" / "code.py").write_text("reproducible", encoding="utf-8")
+        (source / "nested" / "hermes-agent" / "keep.py").write_text("user file", encoding="utf-8")
+        (source / "config.yaml").write_text("keep", encoding="utf-8")
+
+        rsync_args = subprocess.run(
+            ["python3", str(AUDIT), "--exclusions", str(EXCLUSIONS),
+             "--component", "hermes-data", "--print-rsync-args"],
+            text=True, capture_output=True, check=True,
+        ).stdout.splitlines()
+        staged = self.root / "staged"
+        staged.mkdir()
+        subprocess.run(["rsync", "-a", *rsync_args, str(source) + "/", str(staged) + "/"], check=True)
+        self.assertFalse((staged / "hermes-agent").exists())
+        self.assertTrue((staged / "nested" / "hermes-agent" / "keep.py").exists())
+
+        tar_args = subprocess.run(
+            ["python3", str(AUDIT), "--exclusions", str(EXCLUSIONS),
+             "--component", "hermes-data", "--print-tar-args"],
+            text=True, capture_output=True, check=True,
+        ).stdout.splitlines()
+        archive = self.root / "hermes.tar.gz"
+        with archive.open("wb") as output:
+            subprocess.run(["tar", *tar_args, "-cf", "-", "-C", str(staged), "."], stdout=output, check=True)
+        audited = self.run_audit(staged, archive)
+        self.assertEqual(audited.returncode, 0, audited.stdout + audited.stderr)
+
+        with tarfile.open(archive, "r:gz") as handle:
+            names = handle.getnames()
+        self.assertFalse(any(name == "./hermes-agent" or name.startswith("./hermes-agent/") for name in names))
+        self.assertTrue(any("nested/hermes-agent/keep.py" in name for name in names))
+
+    def test_restore_replaces_state_but_preserves_prepared_agent_checkout(self):
+        source = snapshot(self.root / "snapshot")
+        target = self.root / "target"
+        hermes = target / "remote-hermes-data"
+        (hermes / "hermes-agent").mkdir(parents=True)
+        (hermes / "hermes-agent" / "prepared.py").write_text("prepared", encoding="utf-8")
+        (hermes / "stale.txt").write_text("replace-me", encoding="utf-8")
+
+        result = subprocess.run(
+            ["bash", str(RESTORE), str(source), str(target), "42", "artifact-42",
+             str(self.root / "summary"), str(self.root / "verified")],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((hermes / "config.yaml").read_bytes(), b"restored-config")
+        self.assertEqual((hermes / "sessions/session.json").read_bytes(), b"restored-session")
+        self.assertEqual((hermes / "hermes-agent/prepared.py").read_text(), "prepared")
+        self.assertFalse((hermes / "hermes-agent/old.py").exists())
+        self.assertFalse((hermes / "stale.txt").exists())
+
+    def test_old_archive_skips_hermes_agent_without_a_prepared_checkout(self):
+        source = snapshot(self.root / "old-snapshot", "43")
+        target = self.root / "old-target"
+        result = subprocess.run(
+            ["bash", str(RESTORE), str(source), str(target), "43", "artifact-43",
+             str(self.root / "old-summary"), str(self.root / "old-verified")],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        hermes = target / "remote-hermes-data"
+        self.assertTrue((hermes / "config.yaml").exists())
+        self.assertTrue((hermes / "sessions/session.json").exists())
+        self.assertFalse((hermes / "hermes-agent").exists())
+
+    def test_replacement_failure_rolls_back_state_and_prepared_checkout(self):
+        source = snapshot(self.root / "rollback-snapshot", "44")
+        target = self.root / "rollback-target"
+        hermes = target / "remote-hermes-data"
+        (hermes / "hermes-agent").mkdir(parents=True)
+        (hermes / "hermes-agent" / "prepared.py").write_text("prepared", encoding="utf-8")
+        (hermes / "old-state.txt").write_text("old-state", encoding="utf-8")
+
+        wrapper = self.root / "bin"
+        wrapper.mkdir()
+        mv = wrapper / "mv"
+        mv.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ \"$1\" == */payload && \"$2\" == */remote-hermes-data ]]; then exit 1; fi\n"
+            "exec /bin/mv \"$@\"\n",
+            encoding="utf-8",
+        )
+        mv.chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(RESTORE), str(source), str(target), "44", "artifact-44",
+             str(self.root / "rollback-summary"), str(self.root / "rollback-verified")],
+            env={"PATH": str(wrapper) + ":/usr/bin:/bin"},
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((hermes / "old-state.txt").read_text(), "old-state")
+        self.assertEqual((hermes / "hermes-agent/prepared.py").read_text(), "prepared")
+        self.assertFalse((hermes / "config.yaml").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
