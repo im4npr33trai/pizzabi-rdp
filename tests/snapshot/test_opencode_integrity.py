@@ -259,7 +259,7 @@ class WorkflowReadOnlyStagingTests(unittest.TestCase):
         self.assertLess(stop, quiesce)
         self.assertLess(quiesce, snapshot)
         self.assertIn("'(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'", content)
-        snapshot_step = content[snapshot:content.index("\\n      - name:", snapshot + 10)]
+        snapshot_step = content[snapshot:content.index("\n      - name:", snapshot + 10)]
         stage_start = snapshot_step.index("          snapshot_archive() {")
         stage = snapshot_step[stage_start:]
         self.assertIn('rsync -aH "${RSYNC_EXCLUDES[@]}" "$source_dir/" "$staged_source/"', stage)
