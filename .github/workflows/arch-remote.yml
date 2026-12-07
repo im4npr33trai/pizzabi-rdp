@@ -994,7 +994,7 @@ jobs:
 
 
       - name: Migrate Legacy Project and OMX Session Data
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure') }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure') }}
         run: |
           set -euo pipefail
 
@@ -1127,7 +1127,7 @@ jobs:
           fi
 
       - name: Run Additional Terminal Utilities
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
           if [ -f "$GITHUB_WORKSPACE/Download.sh" ]; then
@@ -1140,7 +1140,7 @@ jobs:
           fi
 
       - name: Start Agent Proxy Services
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
 
@@ -1236,7 +1236,7 @@ jobs:
           START_AGENT_PROXIES
 
       - name: Verify Agent Proxy Services
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
           docker exec -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -lc '
@@ -1256,7 +1256,7 @@ jobs:
           '
 
       - name: Verify Development Environment and SSH
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         env:
           PREDECESSOR_SESSION_ENDED_AT: ${{ steps.handoff_gate.outputs.predecessor_session_ended_at }}
         run: |
@@ -1320,7 +1320,7 @@ jobs:
           '
 
       - name: Maintain Remote Linux Session
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         id: maintain
         env:
           GITHUB_TOKEN: ${{ github.token }}

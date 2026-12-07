@@ -164,6 +164,22 @@ class MountVisibilityTests(unittest.TestCase):
             self.assertIn("Mount visibility mismatch", result.stdout + result.stderr)
             self.assertEqual(list(host_dir.iterdir()), [])
 
+    def test_all_post_restore_services_and_migrations_require_mount_visibility(self):
+        content = WORKFLOW.read_text(encoding="utf-8")
+        for name in (
+            "Migrate Legacy Project and OMX Session Data",
+            "Restore Ownership and Start Session Services",
+            "Run Additional Terminal Utilities",
+            "Start Agent Proxy Services",
+            "Verify Agent Proxy Services",
+            "Verify Development Environment and SSH",
+            "Maintain Remote Linux Session",
+        ):
+            start = content.index("      - name: " + name)
+            end = content.index("\n      - name:", start + 10)
+            block = content[start:end]
+            self.assertIn("steps.mount_check_after_restore.outcome == 'success'", block, name)
+
     def test_workflow_blocks_snapshot_and_upload_when_either_mount_check_fails(self):
         content = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("id: mount_check_after_restore", content)
