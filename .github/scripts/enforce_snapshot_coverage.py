@@ -12,16 +12,55 @@ def read_names(path: Path) -> set[str]:
         return set()
     return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
+def advertised_components(root: Path) -> set[str]:
+    manifest_path = root / "snapshot-manifest.json"
+    if not root.is_dir() or not manifest_path.is_file():
+        return set()
+    try:
+        import json
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Could not read selected snapshot manifest ({type(error).__name__}).") from error
+
+    names: set[str] = set()
+    declared = manifest.get("successful_archives")
+    if isinstance(declared, list):
+        names.update(
+            item for item in declared
+            if isinstance(item, str) and item not in ("", ".", "..")
+            and "/" not in item and "\\\\" not in item
+        )
+    else:
+        # Legacy manifests name their archive set in checksums.sha256.
+        checksums = root / "checksums.sha256"
+        if checksums.is_file():
+            for line in checksums.read_text(encoding="utf-8").splitlines():
+                fields = line.split()
+                if len(fields) != 2 or not fields[1].endswith(".tar.gz"):
+                    continue
+                component = fields[1][:-7]
+                if component and "/" not in component and "\\\\" not in component:
+                    names.add(component)
+    return names
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--successful-file", required=True, type=Path)
     parser.add_argument("--restored-file", action="append", default=[], type=Path)
+    parser.add_argument("--manifest-dir", action="append", default=[], type=Path)
     parser.add_argument("--source", action="append", default=[], metavar="COMPONENT=PATH")
     args = parser.parse_args()
 
     restored: set[str] = set()
     for path in args.restored_file:
         restored.update(read_names(path))
+    for root in args.manifest_dir:
+        try:
+            restored.update(advertised_components(root))
+        except ValueError as error:
+            print(f"::error::{error}", file=sys.stderr)
+            return 1
     successful = read_names(args.successful_file)
 
     sources: dict[str, Path] = {}

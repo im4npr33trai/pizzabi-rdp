@@ -209,9 +209,12 @@ class OpenCodeSqliteContainerTests(unittest.TestCase):
                 good_connection.close()
 
 class SnapshotCoverageTests(unittest.TestCase):
-    def run_guard(self, success: Path, restored: Path, roots: dict[str, Path]):
+    def run_guard(self, success: Path, restored: Path, roots: dict[str, Path],
+                  manifests: tuple[Path, ...] = ()):
         command = ["python3", str(COVERAGE), "--successful-file", str(success),
                    "--restored-file", str(restored)]
+        for manifest in manifests:
+            command += ["--manifest-dir", str(manifest)]
         for name, path in roots.items():
             command += ["--source", f"{name}={path}"]
         return subprocess.run(command, text=True, capture_output=True, check=False)
@@ -235,6 +238,34 @@ class SnapshotCoverageTests(unittest.TestCase):
             sources["opencode-config"].rmdir()
             result = self.run_guard(success, restored, sources)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_manifest_advertised_components_are_protected_even_if_not_restored(self):
+        with tempfile.TemporaryDirectory(prefix="snapshot-advertised-coverage-") as temp:
+            root = Path(temp)
+            prior = root / "prior-artifact"
+            prior.mkdir()
+            (prior / "snapshot-manifest.json").write_text(
+                json.dumps({
+                    "run_id": "701",
+                    "successful_archives": ["workspace", "opencode-data", "opencode-config"],
+                }),
+                encoding="utf-8",
+            )
+            success = root / "successful.txt"
+            restored = root / "restored.txt"
+            success.write_text("workspace\\n", encoding="utf-8")
+            restored.write_text("", encoding="utf-8")
+            sources = {
+                "workspace": root / "workspace",
+                "opencode-data": root / "opencode-data",
+                "opencode-config": root / "opencode-config",
+            }
+            for path in sources.values():
+                path.mkdir()
+            result = self.run_guard(success, restored, sources, (prior,))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("opencode-data", result.stderr)
+            self.assertIn("opencode-config", result.stderr)
 
     def test_empty_directory_is_not_mistaken_for_missing_source(self):
         with tempfile.TemporaryDirectory(prefix="snapshot-empty-source-") as temp:

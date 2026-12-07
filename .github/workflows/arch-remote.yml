@@ -1959,6 +1959,8 @@ jobs:
             --successful-file "$SUCCESSFUL_FILE" \
             --restored-file "$DRIVE_RESTORE_VERIFIED_FILE" \
             --restored-file "$ARTIFACT_RESTORE_VERIFIED_FILE" \
+            --manifest-dir "$RUNNER_TEMP/google-drive-restore" \
+            --manifest-dir "$ARTIFACT_RESTORE_DIR" \
             --source "workspace=$RUNNER_TEMP/remote-workspace" \
             --source "opencode-data=$RUNNER_TEMP/remote-opencode-data" \
             --source "opencode-config=$RUNNER_TEMP/remote-opencode-config"; then
