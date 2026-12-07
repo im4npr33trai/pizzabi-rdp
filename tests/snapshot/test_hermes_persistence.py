@@ -67,6 +67,35 @@ def snapshot(root: Path, run_id="42"):
     return root
 
 
+def legacy_snapshot(root: Path, run_id="45"):
+    """Create an older manifest-format Hermes archive containing hermes-agent."""
+    root.mkdir(parents=True, exist_ok=True)
+    archive = root / "hermes-data.tar.gz"
+    make_archive(archive, [
+        ("config.yaml", b"legacy-config"),
+        ("memories/README.md", b"legacy-memory"),
+        ("hermes-agent/old.py", b"legacy-checkout"),
+    ])
+    manifest = {
+        "artifact_name": f"legacy-artifact-{run_id}",
+        "runner_id": "runner",
+        "run_id": run_id,
+        "run_number": run_id,
+        "run_attempt": "1",
+        "sha": "deadbeef",
+        "ref": "refs/heads/Singh",
+        "created_at": "2026-12-01T00:00:00Z",
+    }
+    manifest_path = root / "snapshot-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "checksums.sha256").write_text(
+        f"{digest(manifest_path)}  snapshot-manifest.json\n"
+        f"{digest(archive)}  hermes-data.tar.gz\n",
+        encoding="utf-8",
+    )
+    return root
+
+
 class HermesPersistenceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hermes-snapshot-")
@@ -108,8 +137,10 @@ class HermesPersistenceTests(unittest.TestCase):
             text=True, capture_output=True, check=True,
         ).stdout.splitlines()
         archive = self.root / "hermes.tar.gz"
-        with archive.open("wb") as output:
-            subprocess.run(["tar", *tar_args, "-cf", "-", "-C", str(staged), "."], stdout=output, check=True)
+        subprocess.run(
+            ["tar", *tar_args, "-czf", str(archive), "-C", str(staged), "."],
+            check=True,
+        )
         audited = self.run_audit(staged, archive)
         self.assertEqual(audited.returncode, 0, audited.stdout + audited.stderr)
 
@@ -243,7 +274,9 @@ class HermesPersistenceTests(unittest.TestCase):
             env={"PATH": str(wrapper) + ":/usr/bin:/bin"},
             text=True, capture_output=True, check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # All existing state must be rolled back; restore correctly reports
+        # failure because this component was not promoted.
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((hermes / "old-state.txt").read_text(), "old-state")
         self.assertEqual((hermes / "hermes-agent/prepared.py").read_text(), "prepared")
         self.assertFalse((hermes / "config.yaml").exists())
