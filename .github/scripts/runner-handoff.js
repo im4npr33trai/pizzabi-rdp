@@ -1,0 +1,209 @@
+"use strict";
+
+const WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+const ARTIFACT_PREFIX = "linux-remote-workspace-";
+
+function output(core, key, value) {
+  if (core && typeof core.setOutput === "function") core.setOutput(key, value == null ? "" : String(value));
+}
+function warn(core, message) {
+  if (core && typeof core.warning === "function") core.warning(message);
+  else if (core && typeof core.notice === "function") core.notice(message);
+}
+function isRunnerWorkflow(run) {
+  return String(run.path || "").split("@", 1)[0] === WORKFLOW_PATH;
+}
+function branchFromRef(ref) {
+  return String(ref || "").replace(/^refs\/heads\//, "");
+}
+
+async function guardRunnerSession({ github, context, core, runnerId, predecessorRunId = "" }) {
+  if (!runnerId) throw new Error("Runner concurrency guard requires runner_id.");
+  const predecessor = String(predecessorRunId || "");
+  if (predecessor && !/^\d+$/.test(predecessor)) throw new Error("predecessor_run_id must be numeric.");
+  const { data } = await github.rest.actions.listWorkflowRuns({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    workflow_id: "arch-remote.yml",
+    branch: branchFromRef(context.ref),
+    per_page: 100,
+  });
+  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+  const active = runs.filter((run) =>
+    String(run.id) !== String(context.runId) &&
+    run.status !== "completed" &&
+    isRunnerWorkflow(run)
+  );
+  const conflicts = active.filter((run) => !predecessor || String(run.id) !== predecessor);
+  const allowed = conflicts.length === 0;
+  const allowedParent = active.find((run) => String(run.id) === predecessor);
+  const reason = allowed
+    ? (allowedParent ? "declared_predecessor_overlap" : "no_conflicting_session")
+    : "independent_session_already_active";
+  output(core, "allowed", allowed);
+  output(core, "reason", reason);
+  output(core, "active_run_ids", active.map((run) => run.id).join(","));
+  if (!allowed) {
+    const ids = conflicts.map((run) => "#" + run.run_number + " (" + run.id + ")").join(", ");
+    warn(core, "Not starting runner " + runnerId + "; conflicting active workflow run(s): " +
+      ids + ". This dispatch exits without restoring state, starting services, or writing a snapshot.");
+  } else if (allowedParent && core && typeof core.notice === "function") {
+    core.notice("Allowed overlap with declared predecessor run " + predecessor +
+      "; no other active session for this runner was found.");
+  }
+  return { allowed, reason, activeRunIds: active.map((run) => String(run.id)) };
+}
+
+function findPredecessorArtifact(artifacts, runnerId, runId) {
+  const prefix = ARTIFACT_PREFIX + runnerId + "-" + runId + "-";
+  return artifacts.find((artifact) =>
+    artifact && !artifact.expired &&
+    typeof artifact.name === "string" &&
+    artifact.name.startsWith(prefix) &&
+    /^\d+$/.test(artifact.name.slice(prefix.length))
+  );
+}
+
+async function previousSessionEnd(github, owner, repo, runId, core) {
+  try {
+    const { data } = await github.rest.actions.listJobsForWorkflowRun({
+      owner, repo, run_id: Number(runId), per_page: 100,
+    });
+    for (const job of (Array.isArray(data.jobs) ? data.jobs : [])) {
+      const maintain = (Array.isArray(job.steps) ? job.steps : [])
+        .find((step) => step.name === "Maintain Remote Linux Session");
+      if (maintain && maintain.completed_at) return maintain.completed_at;
+    }
+  } catch (error) {
+    warn(core, "Could not read predecessor session-end timestamp: " + error.message);
+  }
+  return "";
+}
+
+async function waitForPredecessor({
+  github, context, core, runnerId, predecessorRunId = "",
+  waitCapSeconds = 900, pollSeconds = 15,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}) {
+  const predecessor = String(predecessorRunId || "");
+  if (!predecessor) {
+    const gateOpenedAt = new Date(now()).toISOString();
+    output(core, "proceed", true);
+    output(core, "reason", "manual_dispatch");
+    output(core, "gate_opened_at", gateOpenedAt);
+    output(core, "predecessor_session_ended_at", "");
+    return { proceed: true, reason: "manual_dispatch", gateOpenedAt, predecessorSessionEndedAt: "" };
+  }
+  if (!/^\d+$/.test(predecessor)) throw new Error("predecessor_run_id must be numeric.");
+  if (!runnerId) throw new Error("Handoff gate requires runner_id.");
+  if (!Number.isFinite(waitCapSeconds) || waitCapSeconds < 1 || waitCapSeconds > 3600) {
+    throw new Error("Handoff gate timeout must be between 1 and 3600 seconds.");
+  }
+
+  const owner = context.repo.owner;
+  const repo = context.repo.repo;
+  const deadline = now() + waitCapSeconds * 1000;
+  const startedAt = now();
+  const pollMs = Math.max(1000, pollSeconds * 1000);
+  let lastLogAt = 0;
+  if (core && typeof core.notice === "function") {
+    core.notice("Handoff gate waiting for predecessor " + predecessor +
+      "; hard cap=" + waitCapSeconds + "s; runner=" + runnerId + ".");
+  }
+
+  while (true) {
+    const runResponse = await github.rest.actions.getWorkflowRun({
+      owner, repo, run_id: Number(predecessor),
+    });
+    const run = runResponse.data || {};
+
+    // A manual cancellation is authoritative even if an artifact had appeared.
+    if (run.status === "completed" && run.conclusion === "cancelled") {
+      const gateOpenedAt = new Date(now()).toISOString();
+      output(core, "proceed", false);
+      output(core, "reason", "predecessor_cancelled");
+      output(core, "gate_opened_at", gateOpenedAt);
+      output(core, "predecessor_session_ended_at", "");
+      if (core && typeof core.notice === "function") {
+        core.notice("Predecessor " + predecessor + " was manually cancelled. Exiting cleanly without restore, services, or snapshot.");
+      }
+      return { proceed: false, reason: "predecessor_cancelled", gateOpenedAt, predecessorSessionEndedAt: "" };
+    }
+
+    let artifacts = [];
+    try {
+      const artifactResponse = await github.rest.actions.listWorkflowRunArtifacts({
+        owner, repo, run_id: Number(predecessor), per_page: 100,
+      });
+      artifacts = Array.isArray(artifactResponse.data.artifacts)
+        ? artifactResponse.data.artifacts : [];
+    } catch (error) {
+      warn(core, "Could not list predecessor artifacts yet: " + error.message);
+    }
+    const artifact = findPredecessorArtifact(artifacts, runnerId, predecessor);
+    if (artifact) {
+      const sessionEndedAt = await previousSessionEnd(github, owner, repo, predecessor, core);
+      const gateOpenedAt = new Date(now()).toISOString();
+      output(core, "proceed", true);
+      output(core, "reason", "predecessor_snapshot_uploaded");
+      output(core, "artifact_id", artifact.id);
+      output(core, "artifact_name", artifact.name);
+      output(core, "gate_opened_at", gateOpenedAt);
+      output(core, "predecessor_session_ended_at", sessionEndedAt);
+      if (core && typeof core.notice === "function") {
+        core.notice("Handoff gate opened at " + gateOpenedAt + " on uploaded predecessor artifact " +
+          artifact.name + " (ID " + artifact.id + "); predecessor status=" + run.status +
+          "/" + (run.conclusion || "pending") + ".");
+      }
+      return { proceed: true, reason: "predecessor_snapshot_uploaded",
+        artifact, gateOpenedAt, predecessorSessionEndedAt: sessionEndedAt };
+    }
+
+    if (run.status === "completed") {
+      const failed = run.conclusion !== "success";
+      const reason = failed
+        ? "predecessor_failed_without_snapshot_fallback"
+        : "predecessor_completed_without_snapshot_fallback";
+      const gateOpenedAt = new Date(now()).toISOString();
+      output(core, "proceed", true);
+      output(core, "reason", reason);
+      output(core, "artifact_id", "");
+      output(core, "artifact_name", "");
+      output(core, "gate_opened_at", gateOpenedAt);
+      output(core, "predecessor_session_ended_at", "");
+      warn(core, "Predecessor " + predecessor + " concluded " +
+        (run.conclusion || "without a conclusion") +
+        " without its own snapshot. Opening gate; existing latest-artifact selection and fallback will recover state.");
+      return { proceed: true, reason, gateOpenedAt, predecessorSessionEndedAt: "" };
+    }
+
+    const current = now();
+    if (current >= deadline) {
+      const elapsed = Math.round((current - startedAt) / 1000);
+      output(core, "proceed", false);
+      output(core, "reason", "predecessor_wait_timeout");
+      output(core, "gate_opened_at", new Date(current).toISOString());
+      warn(core, "Handoff gate timed out after " + elapsed + "s while predecessor " +
+        predecessor + " remained " + run.status + ". Failing safely; no restore or snapshot will run.");
+      throw new Error("Predecessor handoff gate exceeded its " + waitCapSeconds + "s hard cap.");
+    }
+
+    if (current - lastLogAt >= 60000) {
+      lastLogAt = current;
+      if (core && typeof core.info === "function") {
+        core.info("Handoff gate remains closed; predecessor status=" + run.status +
+          ", elapsed=" + Math.floor((current - startedAt) / 1000) + "s.");
+      }
+    }
+    await sleep(Math.min(pollMs, deadline - current));
+  }
+}
+
+module.exports = {
+  WORKFLOW_PATH,
+  branchFromRef,
+  findPredecessorArtifact,
+  guardRunnerSession,
+  waitForPredecessor,
+};

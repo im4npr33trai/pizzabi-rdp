@@ -1,0 +1,113 @@
+"use strict";
+const assert = require("node:assert/strict");
+const { guardRunnerSession, waitForPredecessor } = require("../../.github/scripts/runner-handoff");
+const { dispatchNextRunner } = require("../../.github/scripts/dispatch-next-runner");
+
+const context = { repo: { owner: "owner", repo: "repo" }, ref: "refs/heads/Singh", runId: 900 };
+const artifact = { id: 777, name: "linux-remote-workspace-pizzabi-remote-01-123-1", expired: false };
+function githubFor(run, artifacts = []) {
+  return { rest: { actions: {
+    getWorkflowRun: async () => ({ data: run }),
+    listWorkflowRunArtifacts: async () => ({ data: { artifacts } }),
+    listJobsForWorkflowRun: async () => ({ data: { jobs: [{ steps: [
+      { name: "Maintain Remote Linux Session", completed_at: "2026-12-07T10:00:00Z" },
+    ] }] } }),
+    listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+  } } };
+}
+async function testGateOutcomes() {
+  let output = {};
+  const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {}, info() {} };
+  const success = await waitForPredecessor({
+    github: githubFor({ id: 123, status: "in_progress", conclusion: null }, [artifact]),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 1000, sleep: async () => {},
+  });
+  assert.equal(success.proceed, true);
+  assert.equal(success.reason, "predecessor_snapshot_uploaded");
+  assert.equal(output.artifact_id, "777");
+  assert.equal(output.predecessor_session_ended_at, "2026-12-07T10:00:00Z");
+
+  const failed = await waitForPredecessor({
+    github: githubFor({ id: 123, status: "completed", conclusion: "failure" }),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 2000, sleep: async () => {},
+  });
+  assert.equal(failed.proceed, true);
+  assert.equal(failed.reason, "predecessor_failed_without_snapshot_fallback");
+
+  output = {};
+  const cancelled = await waitForPredecessor({
+    github: githubFor({ id: 123, status: "completed", conclusion: "cancelled" }, [artifact]),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 3000, sleep: async () => {},
+  });
+  assert.equal(cancelled.proceed, false);
+  assert.equal(cancelled.reason, "predecessor_cancelled");
+  assert.equal(output.proceed, "false");
+
+  let clock = 0;
+  await assert.rejects(waitForPredecessor({
+    github: githubFor({ id: 123, status: "in_progress", conclusion: null }),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 2, pollSeconds: 1,
+    now: () => clock, sleep: async (ms) => { clock += ms; },
+  }), /hard cap/);
+  assert.equal(output.proceed, "false");
+}
+async function testConcurrencyGuard() {
+  let output = {};
+  const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {} };
+  const active = (id) => ({ id, run_number: id, status: "in_progress",
+    path: ".github/workflows/arch-remote.yml" });
+  const api = githubFor({});
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(101)] } });
+  const manual = await guardRunnerSession({ github: api, context, core, runnerId: "pizzabi-remote-01" });
+  assert.equal(manual.allowed, false);
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(123)] } });
+  const child = await guardRunnerSession({
+    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+  });
+  assert.equal(child.allowed, true);
+  api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(123), active(124)] } });
+  const third = await guardRunnerSession({
+    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+  });
+  assert.equal(third.allowed, false);
+}
+async function testDispatchIdempotency() {
+  const marker = "Pizzabi handoff from 123";
+  let posts = 0;
+  const existingFetch = async (_url, options = {}) => options.method === "POST"
+    ? (posts++, { ok: true, status: 204 })
+    : { ok: true, status: 200, json: async () => ({ workflow_runs: [{ id: 456, display_title: marker }] }) };
+  const duplicate = await dispatchNextRunner({
+    fetchImpl: existingFetch, token: "test", owner: "owner", repo: "repo",
+    branch: "Singh", parentRunId: "123", continueRunner: true,
+  });
+  assert.equal(duplicate.reason, "successor_already_exists");
+  assert.equal(posts, 0);
+
+  const createFetch = async (_url, options = {}) => {
+    if (options.method === "POST") {
+      posts += 1;
+      const input = JSON.parse(options.body).inputs;
+      assert.equal(input.predecessor_run_id, "123");
+      assert.equal(input.continue_runner, "true");
+      return { ok: true, status: 204 };
+    }
+    return { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
+  };
+  const created = await dispatchNextRunner({
+    fetchImpl: createFetch, token: "test", owner: "owner", repo: "repo",
+    branch: "Singh", parentRunId: "123", continueRunner: true,
+  });
+  assert.equal(created.dispatched, true);
+  assert.equal(posts, 1);
+}
+(async () => {
+  await testGateOutcomes();
+  await testConcurrencyGuard();
+  await testDispatchIdempotency();
+  console.log("Runner handoff unit tests passed.");
+})().catch((error) => { console.error(error); process.exitCode = 1; });
