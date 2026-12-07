@@ -2064,7 +2064,7 @@ jobs:
           echo "Ubuntu container removed."
 
       - name: Start Next Remote Runner Session (serialized fallback)
-        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' && (vars.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || vars.RUNNER_ENABLE_OVERLAP != 'true') }}
+        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' && (env.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || env.RUNNER_ENABLE_OVERLAP != 'true') }}
         uses: actions/github-script@v7
         with:
           github-token: ${{ github.token }}
