@@ -187,8 +187,8 @@ class HermesPersistenceTests(unittest.TestCase):
         source = legacy_snapshot(self.root / "legacy-source", "45")
         summary = self.root / "legacy-summary.txt"
         verified = self.root / "legacy-verified.txt"
-        summary.write_text("run_id=45\\nrestored=1\\nskipped=0\\n", encoding="utf-8")
-        verified.write_text("hermes-data\\n", encoding="utf-8")
+        summary.write_text("run_id=45\nrestored=1\nskipped=0\n", encoding="utf-8")
+        verified.write_text("hermes-data\n", encoding="utf-8")
 
         current = self.root / "carried-current"
         current.mkdir()
@@ -196,7 +196,7 @@ class HermesPersistenceTests(unittest.TestCase):
         failed_file = current / "failed.txt"
         metadata_file = current / "carried-forward.json"
         success_file.write_text("", encoding="utf-8")
-        failed_file.write_text("hermes-data (time budget)\\n", encoding="utf-8")
+        failed_file.write_text("hermes-data (time budget)\n", encoding="utf-8")
 
         carry = subprocess.run(
             ["python3", str(CARRY), "--snapshot-dir", str(current),
