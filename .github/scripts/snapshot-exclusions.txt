@@ -1,5 +1,6 @@
-# Single source of truth for workspace, projects and Herdr worktree exclusions.
-# One pattern per line; slash patterns match a path sequence.
+# Single source of truth for component snapshot exclusions.
+# Unscoped entries retain their existing build-output behavior.
+# component:/path entries are anchored to that component's root only.
 target
 node_modules
 .next
@@ -11,3 +12,6 @@ out
 .vercel/output
 **/.vercel/output
 *.tsbuildinfo
+
+# Hermes installer checkout is reproducible; persisted user state remains in ~/.hermes.
+hermes-data:/hermes-agent

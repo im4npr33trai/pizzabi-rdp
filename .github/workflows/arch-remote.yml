@@ -1,4 +1,5 @@
 name: Ubuntu Headless Development Runner + Tailscale + SSH
+run-name: Pizzabi handoff from ${{ inputs.predecessor_run_id || 'manual' }}
 
 on:
   workflow_dispatch:
@@ -8,19 +9,33 @@ on:
         required: false
         default: true
         type: boolean
+      predecessor_run_id:
+        description: "Previous runner run ID (set automatically for overlapping handoffs)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
   actions: write
 
+# With overlap disabled, preserve the last-known-good global queue.
+# Only explicit overlap opt-in gives declared successors predecessor-scoped groups.
 concurrency:
-  group: ubuntu-remote-session
+  group: ${{ ((startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true') && format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') || 'ubuntu-remote-session' }}
   cancel-in-progress: false
 
 jobs:
   secure-ssh:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # Repository feature variables are honored on canary/* branches. Production
+      # remains on the known-good path until its separate owner-controlled gate is enabled.
+      RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
+      RUNNER_ENABLE_EARLY_HANDOFF: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_EARLY_HANDOFF == 'true' || 'false' }}
+      RUNNER_ENABLE_HERMES_EXCLUSION: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_HERMES_EXCLUSION == 'true' || 'false' }}
+      RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
 
     steps:
       - name: Record Job Start Time
@@ -109,7 +124,28 @@ jobs:
           PY
           echo "Runner persistence profile loaded."
 
+      - name: Guard Runner Concurrency
+        id: session_guard
+        uses: actions/github-script@v7
+        env:
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const handoff = require(
+              process.env.GITHUB_WORKSPACE + "/.github/scripts/runner-handoff.js"
+            );
+            await handoff.guardRunnerSession({
+              github, context, core,
+              runnerId: process.env.RUNNER_ID,
+              predecessorRunId: process.env.PREDECESSOR_RUN_ID,
+              staleAfterSeconds: Number(process.env.RUNNER_STALE_SESSION_SECONDS || 25200),
+              overlapEnabled: String(process.env.RUNNER_ENABLE_OVERLAP || "false").toLowerCase() === "true",
+            });
+
       - name: Configure Google Drive Backup
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         id: drive
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
@@ -158,6 +194,7 @@ jobs:
           echo "Google Drive backup is configured and reachable."
 
       - name: Prepare Persistent Directories
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/remote-workspace"
@@ -175,305 +212,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-cargo-home"
           mkdir -p "$RUNNER_TEMP/remote-hermes-data"
 
-      - name: Restore Google Drive Snapshot
-        id: drive_restore
-        if: steps.drive.outputs.enabled == 'true'
-        env:
-          DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
-          SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
-          LATEST_POINTER: ${{ steps.persistence.outputs.latest_pointer }}
-          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
-        run: |
-          set -euo pipefail
-          echo "restored=false" >> "$GITHUB_OUTPUT"
-          echo "incomplete=false" >> "$GITHUB_OUTPUT"
-          REMOTE_ROOT="$DRIVE_ROOT"
-          ROOT_FILES="$RUNNER_TEMP/google-drive-root-files.txt"
-          POINTER_FILE="$RUNNER_TEMP/google-drive-latest.json"
-          RESTORE_DIR="$RUNNER_TEMP/google-drive-restore"
-
-          # The Drive folder is created during configuration. A missing pointer
-          # means this is the first Drive-backed session; retain artifact restore.
-          if ! rclone lsf "$REMOTE_ROOT" --files-only > "$ROOT_FILES"; then
-            echo "::warning::Could not list the Google Drive backup folder. Keeping the GitHub Artifact restore, if available."
-            exit 0
-          fi
-
-          if ! grep -Fxq "$LATEST_POINTER" "$ROOT_FILES"; then
-            echo "No Google Drive snapshot exists yet. The existing artifact restore, if any, remains in place."
-            exit 0
-          fi
-
-          if ! rclone copyto "$REMOTE_ROOT/$LATEST_POINTER" "$POINTER_FILE"; then
-            echo "::warning::Could not download the Google Drive latest pointer. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          if ! SNAPSHOT_DIR="$(python3 - "$POINTER_FILE" "$SNAPSHOTS_FOLDER" "$RUNNER_ID" <<'PY'
-          import json
-          import re
-          import sys
-
-          pointer_path, snapshots_folder, expected_runner_id = sys.argv[1:4]
-          with open(pointer_path, encoding="utf-8") as handle:
-              pointer = json.load(handle)
-
-          snapshot_dir = str(pointer.get("snapshot_dir", ""))
-          match = re.fullmatch(re.escape(snapshots_folder) + r"/(run-[0-9]+-[0-9]+)", snapshot_dir)
-          if str(pointer.get("runner_id", "")) != expected_runner_id:
-              raise SystemExit("Google Drive pointer belongs to a different runner_id")
-          if not match:
-              raise SystemExit("Invalid snapshot_dir in Google Drive latest.json")
-
-          run_id = str(pointer.get("run_id", ""))
-          attempt = str(pointer.get("run_attempt", ""))
-          if (match.group(1) != f"run-{run_id}-{attempt}"
-                  or not run_id.isdigit() or not attempt.isdigit()):
-              raise SystemExit("Google Drive pointer metadata does not match snapshot_dir")
-
-          print(snapshot_dir)
-          PY
-          )"; then
-            echo "::warning::Google Drive latest.json is invalid. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          echo "Selected Google Drive snapshot: $SNAPSHOT_DIR"
-          mkdir -p "$RESTORE_DIR"
-          if ! rclone copy "$REMOTE_ROOT/$SNAPSHOT_DIR" "$RESTORE_DIR" --transfers 4 --checkers 8; then
-            rm -rf "$RESTORE_DIR"
-            echo "::warning::Could not download the selected Google Drive snapshot. Keeping the GitHub Artifact restore."
-            exit 0
-          fi
-
-          DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
-          import json
-          import sys
-          with open(sys.argv[1], encoding="utf-8") as handle:
-              pointer = json.load(handle)
-          run_id = str(pointer.get("run_id", ""))
-          if not run_id.isdigit():
-              raise SystemExit("Verified Drive pointer has an invalid run_id")
-          print(run_id)
-          PY
-          )"
-
-          if ! bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
-            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" \
-            "$RUNNER_TEMP/drive-restore-summary.txt" "$RUNNER_TEMP/drive-restore-verified.txt"; then
-            echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
-            rm -rf "$RESTORE_DIR"
-            exit 0
-          fi
-
-          DRIVE_RESTORE_SKIPPED="$(awk -F= '$1 == "skipped" { print $2 }' "$RUNNER_TEMP/drive-restore-summary.txt")"
-          if [[ "$DRIVE_RESTORE_SKIPPED" =~ ^[0-9]+$ ]] && [ "$DRIVE_RESTORE_SKIPPED" -gt 0 ]; then
-            echo "incomplete=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Drive snapshot was only partially restored; checking the matching GitHub artifact for missing/corrupt components."
-          else
-            echo "Google Drive snapshot restored without skipped components."
-          fi
-          echo "run_id=$DRIVE_RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "restored=true" >> "$GITHUB_OUTPUT"
-          echo "Google Drive snapshot restore completed for runner $RUNNER_ID: $SNAPSHOT_DIR"
-
-
-      - name: Find Previous Workspace Snapshot
-        id: previous
-        uses: actions/github-script@v7
-        env:
-          TARGET_BRANCH: ${{ github.ref_name }}
-          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
-          RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
-          DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
-          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
-          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
-          SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
-          SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
-          SOURCE_RUN_ID: ${{ steps.persistence.outputs.source_run_id }}
-          SOURCE_ARTIFACT_ID: ${{ steps.persistence.outputs.source_artifact_id }}
-          SOURCE_ARTIFACT_NAME: ${{ steps.persistence.outputs.source_artifact_name }}
-          SOURCE_WORKFLOW_PATH: ${{ steps.persistence.outputs.source_workflow_path }}
-          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
-        with:
-          github-token: ${{ github.token }}
-          script: |
-            const sourceGithub = process.env.SOURCE_REPO_TOKEN
-              ? require("@actions/github").getOctokit(process.env.SOURCE_REPO_TOKEN)
-              : github;
-            const selectPreviousRunnerArtifact = require(
-              process.env.GITHUB_WORKSPACE + "/.github/scripts/select-previous-runner-artifact.js"
-            );
-            await selectPreviousRunnerArtifact({ github, context, core, sourceGithub });
-      - name: Restore Previous Workspace (pinned then bounded fallback)
-        id: restore
-        if: steps.previous.outputs.candidates != '[]'
-        env:
-          RESTORE_CANDIDATES: ${{ steps.previous.outputs.candidates }}
-          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
-          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
-          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
-          DRIVE_RESTORED_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
-        run: |
-          set -Eeuo pipefail
-
-          python3 - "$RESTORE_CANDIDATES" "$RUNNER_TEMP/restore-candidates.jsonl" <<'PY'
-          import base64
-          import json
-          import sys
-          candidates = json.loads(sys.argv[1])
-          if not isinstance(candidates, list) or not candidates or len(candidates) > 3:
-              raise SystemExit("Restore selector must provide between one and three candidates")
-          with open(sys.argv[2], "w", encoding="utf-8") as handle:
-              for item in candidates:
-                  handle.write(base64.b64encode(json.dumps(item).encode()).decode() + "\n")
-          PY
-
-          mapfile -t CANDIDATES < "$RUNNER_TEMP/restore-candidates.jsonl"
-          echo "### Snapshot restore attempts" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Attempt | Repository | Artifact | Artifact ID | Run | Selection reason | Format / components | Result |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---:|---|---|---:|---:|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-
-          ATTEMPT=0
-          RESTORE_SUCCEEDED=false
-          LAST_FAILURE="No candidate was attempted."
-
-          for encoded in "${CANDIDATES[@]}"; do
-            ATTEMPT=$((ATTEMPT + 1))
-            candidate="$(printf '%s' "$encoded" | base64 --decode)"
-            readarray -t META < <(python3 - "$candidate" <<'PY'
-          import json, sys
-          item = json.loads(sys.argv[1])
-          for key in ("repository", "run_id", "artifact_id", "artifact_name",
-                      "artifact_created_at", "run_number", "run_attempt",
-                      "head_sha", "selection_reason"):
-              print(str(item.get(key, "")))
-          PY
-            )
-            REPOSITORY="${META[0]}"
-            SOURCE_RUN_ID="${META[1]}"
-            ARTIFACT_ID="${META[2]}"
-            ARTIFACT_NAME="${META[3]}"
-            CREATED_AT="${META[4]}"
-            RUN_NUMBER="${META[5]}"
-            RUN_ATTEMPT="${META[6]}"
-            HEAD_SHA="${META[7]}"
-            SELECTION_REASON="${META[8]}"
-
-            echo "::group::Restore attempt $ATTEMPT/3: $ARTIFACT_NAME"
-            echo "Artifact ID: $ARTIFACT_ID"
-            echo "Repository: $REPOSITORY"
-            echo "Workflow run: #$RUN_NUMBER (ID $SOURCE_RUN_ID, attempt $RUN_ATTEMPT)"
-            echo "Artifact created at: $CREATED_AT"
-            echo "Source commit: $HEAD_SHA"
-            echo "Selection reason: $SELECTION_REASON"
-
-            ZIP_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.zip"
-            RESTORE_DIR="$RUNNER_TEMP/restore-attempt-$ATTEMPT"
-            LOG_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.log"
-            SUMMARY_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-summary.txt"
-            VERIFIED_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-verified.txt"
-            rm -rf "$RESTORE_DIR" "$ZIP_FILE"
-            mkdir -p "$RESTORE_DIR"
-
-            if ! curl -fsSL               -H "Authorization: Bearer $GH_TOKEN"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/$REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip"               -o "$ZIP_FILE"; then
-              LAST_FAILURE="Artifact ZIP download failed."
-              echo "::warning::$LAST_FAILURE"
-              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
-              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
-              echo "::endgroup::"
-              continue
-            fi
-
-            if ! unzip -q "$ZIP_FILE" -d "$RESTORE_DIR"; then
-              LAST_FAILURE="Artifact ZIP could not be extracted."
-              echo "::warning::$LAST_FAILURE"
-              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
-              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
-              echo "::endgroup::"
-              continue
-            fi
-
-            SKIP_DRIVE_ARGS=()
-            if [[ "$DRIVE_RESTORE_INCOMPLETE" == "true" &&
-                  "$SOURCE_RUN_ID" == "$DRIVE_RESTORED_RUN_ID" &&
-                  -s "$DRIVE_RESTORED_VERIFIED_FILE" ]]; then
-              SKIP_DRIVE_ARGS=("$DRIVE_RESTORED_VERIFIED_FILE")
-              echo "Matching artifact selected after partial Drive restore; already-restored Drive components will be preserved."
-            fi
-
-            if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh"               "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$ARTIFACT_NAME"               "$SUMMARY_FILE" "$VERIFIED_FILE" "${SKIP_DRIVE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
-              RESTORE_SUCCEEDED=true
-              cp "$SUMMARY_FILE" "$RUNNER_TEMP/artifact-restore-summary.txt"
-              cp "$VERIFIED_FILE" "$RUNNER_TEMP/artifact-restore-verified.txt"
-              echo "restore_succeeded=true" >> "$GITHUB_OUTPUT"
-              echo "selected_run_id=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
-              echo "selected_artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
-              echo "selected_artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
-              echo "selected_repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
-              echo "Attempt $ATTEMPT succeeded."
-              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $(tr '\n' ';' < "$SUMMARY_FILE") | success |" >> "$GITHUB_STEP_SUMMARY"
-              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
-              echo "::endgroup::"
-              break
-            else
-              LAST_FAILURE="$(tail -n 1 "$LOG_FILE" 2>/dev/null || echo 'Restore command failed without a diagnostic.')"
-              RESTORE_DETAILS="format: unavailable; restored: 0; skipped: 0"
-              if [ -s "$SUMMARY_FILE" ]; then
-                RESTORE_DETAILS="$(tr '\n' ';' < "$SUMMARY_FILE")"
-              fi
-              echo "::warning::Restore attempt $ATTEMPT failed: $LAST_FAILURE"
-              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $RESTORE_DETAILS | failed: $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
-              # Only this attempt's download/extraction staging is removed. Any
-              # earlier successfully restored component remains untouched.
-              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
-              echo "::endgroup::"
-            fi
-          done
-
-          if [[ "$RESTORE_SUCCEEDED" != "true" ]]; then
-            echo "::error::All eligible snapshot restore candidates were exhausted. Last failure: $LAST_FAILURE"
-            exit 1
-          fi
-          echo "Snapshot restore completed successfully."
-
-      - name: Migrate Legacy Project and OMX Session Data
-        if: always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure'
-        run: |
-          set -euo pipefail
-
-          MIGRATION_ROOT="$RUNNER_TEMP/remote-workspace/.pizzabi-session-migration"
-          [ -d "$MIGRATION_ROOT" ] || {
-            echo "No one-time session migration bundle found."
-            exit 0
-          }
-
-          directory_has_entries() {
-            [ -d "$1" ] && find "$1" -mindepth 1 -maxdepth 1 -print -quit | grep -q .
-          }
-
-          if [ -d "$MIGRATION_ROOT/Projects" ]; then
-            if directory_has_entries "$RUNNER_TEMP/remote-projects"; then
-              echo "::warning::Skipping legacy Projects migration because the new Projects archive already contains data."
-            else
-              cp -a "$MIGRATION_ROOT/Projects/." "$RUNNER_TEMP/remote-projects/"
-              echo "Migrated legacy /home/remote/Projects into its persistent mount."
-            fi
-          fi
-
-          if [ -d "$MIGRATION_ROOT/omx-home" ]; then
-            if directory_has_entries "$RUNNER_TEMP/remote-omx-home-data"; then
-              echo "::warning::Skipping home OMX migration because the new OMX archive already contains data."
-            else
-              cp -a "$MIGRATION_ROOT/omx-home/." "$RUNNER_TEMP/remote-omx-home-data/"
-              echo "Migrated legacy ~/.omx state into its persistent mount."
-            fi
-          fi
-
-          rm -rf "$MIGRATION_ROOT"
-          echo "Legacy session migration bundle processed."
-
       - name: Connect to Tailscale
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
@@ -482,6 +222,7 @@ jobs:
           version: latest
 
       - name: Verify Tailscale Connection
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         run: |
           set -euo pipefail
           TS_IP="$(tailscale ip -4 | head -n 1)"
@@ -489,6 +230,7 @@ jobs:
           echo "Tailscale connection established: $TS_IP"
 
       - name: Start Headless Ubuntu 24.04 Container
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         run: |
           set -euo pipefail
           docker pull ubuntu:24.04
@@ -533,6 +275,7 @@ jobs:
           docker run -d "${DOCKER_ARGS[@]}" ubuntu:24.04 sleep infinity
 
       - name: Install Headless Development Environment
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
         env:
           SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
         run: |
@@ -912,25 +655,8 @@ jobs:
             [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
             echo "Hermes Agent CLI is installed and its persistent home is mounted at ~/.hermes."
 
-            # Start the gateway only after the user has configured a Hermes profile.
-            if [ -s "$HOME/.hermes/config.yaml" ]; then
-              if pgrep -u "$(id -u)" -f '[h]ermes gateway run' >/dev/null 2>&1; then
-                echo "A Hermes gateway process is already running."
-              else
-                nohup bash -c 'exec "$HOME/.local/bin/hermes" gateway run' \
-                  >> "$HOME/.hermes/logs/gateway.log" 2>&1 </dev/null &
-                echo "$!" | sudo tee /run/hermes-gateway.pid >/dev/null
-                sleep 3
-                if kill -0 "$(cat /run/hermes-gateway.pid)" 2>/dev/null; then
-                  echo "Hermes gateway started in the background; log: ~/.hermes/logs/gateway.log"
-                else
-                  sudo rm -f /run/hermes-gateway.pid
-                  echo "::warning::Hermes gateway did not remain running. Check ~/.hermes/logs/gateway.log and run 'hermes doctor'."
-                fi
-              fi
-            else
-              echo "Hermes CLI is ready. Gateway auto-start is deferred until ~/.hermes/config.yaml is configured."
-            fi
+            echo "Hermes Agent CLI is prepared; gateway startup waits for the predecessor snapshot gate."
+
           HERMES_SETUP
 
           # Ubuntu package names differ from their familiar command names.
@@ -942,7 +668,7 @@ jobs:
           fi
           chown -R remote:remote /home/remote/.local /home/remote/.opencode /home/remote/Android /home/remote/.codex 2>/dev/null || true
 
-          log "Starting SSH daemon..."
+          log "Validating SSH daemon configuration (launch deferred until handoff gate)..."
           /usr/sbin/sshd -t
           CONTAINER_SETUP
 
@@ -950,9 +676,472 @@ jobs:
           printf '%s\n' "$SSH_PUBLIC_KEY" |
             docker exec -i linux-remote bash -c 'cat > /home/remote/.ssh/authorized_keys && chown remote:remote /home/remote/.ssh/authorized_keys && chmod 600 /home/remote/.ssh/authorized_keys'
 
+
+
+      - name: Wait for Previous Runner Snapshot
+        id: handoff_gate
+        if: ${{ steps.session_guard.outputs.allowed == 'true' }}
+        uses: actions/github-script@v7
+        env:
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+          HANDOFF_GATE_TIMEOUT_SECONDS: ${{ vars.RUNNER_HANDOFF_GATE_TIMEOUT_SECONDS || '1800' }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const handoff = require(
+              process.env.GITHUB_WORKSPACE + "/.github/scripts/runner-handoff.js"
+            );
+            await handoff.waitForPredecessor({
+              github, context, core,
+              runnerId: process.env.RUNNER_ID,
+              predecessorRunId: process.env.PREDECESSOR_RUN_ID,
+              waitCapSeconds: Number(process.env.HANDOFF_GATE_TIMEOUT_SECONDS || 1800),
+            });
+
+      - name: Restore Google Drive Snapshot
+        id: drive_restore
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.handoff_gate.outputs.artifact_id == '' && (steps.drive.outputs.enabled == 'true') }}
+        env:
+          DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
+          SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
+          LATEST_POINTER: ${{ steps.persistence.outputs.latest_pointer }}
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+        run: |
+          set -euo pipefail
+          echo "restored=false" >> "$GITHUB_OUTPUT"
+          echo "incomplete=false" >> "$GITHUB_OUTPUT"
+          REMOTE_ROOT="$DRIVE_ROOT"
+          ROOT_FILES="$RUNNER_TEMP/google-drive-root-files.txt"
+          POINTER_FILE="$RUNNER_TEMP/google-drive-latest.json"
+          RESTORE_DIR="$RUNNER_TEMP/google-drive-restore"
+
+          # The Drive folder is created during configuration. A missing pointer
+          # means this is the first Drive-backed session; retain artifact restore.
+          if ! rclone lsf "$REMOTE_ROOT" --files-only > "$ROOT_FILES"; then
+            echo "::warning::Could not list the Google Drive backup folder. Keeping the GitHub Artifact restore, if available."
+            exit 0
+          fi
+
+          if ! grep -Fxq "$LATEST_POINTER" "$ROOT_FILES"; then
+            echo "No Google Drive snapshot exists yet. The existing artifact restore, if any, remains in place."
+            exit 0
+          fi
+
+          if ! rclone copyto "$REMOTE_ROOT/$LATEST_POINTER" "$POINTER_FILE"; then
+            echo "::warning::Could not download the Google Drive latest pointer. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          if ! SNAPSHOT_DIR="$(python3 - "$POINTER_FILE" "$SNAPSHOTS_FOLDER" "$RUNNER_ID" <<'PY'
+          import json
+          import re
+          import sys
+
+          pointer_path, snapshots_folder, expected_runner_id = sys.argv[1:4]
+          with open(pointer_path, encoding="utf-8") as handle:
+              pointer = json.load(handle)
+
+          snapshot_dir = str(pointer.get("snapshot_dir", ""))
+          match = re.fullmatch(re.escape(snapshots_folder) + r"/(run-[0-9]+-[0-9]+)", snapshot_dir)
+          if str(pointer.get("runner_id", "")) != expected_runner_id:
+              raise SystemExit("Google Drive pointer belongs to a different runner_id")
+          if not match:
+              raise SystemExit("Invalid snapshot_dir in Google Drive latest.json")
+
+          run_id = str(pointer.get("run_id", ""))
+          attempt = str(pointer.get("run_attempt", ""))
+          if (match.group(1) != f"run-{run_id}-{attempt}"
+                  or not run_id.isdigit() or not attempt.isdigit()):
+              raise SystemExit("Google Drive pointer metadata does not match snapshot_dir")
+
+          print(snapshot_dir)
+          PY
+          )"; then
+            echo "::warning::Google Drive latest.json is invalid. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          echo "Selected Google Drive snapshot: $SNAPSHOT_DIR"
+          mkdir -p "$RESTORE_DIR"
+          if ! rclone copy "$REMOTE_ROOT/$SNAPSHOT_DIR" "$RESTORE_DIR" --transfers 4 --checkers 8; then
+            rm -rf "$RESTORE_DIR"
+            echo "::warning::Could not download the selected Google Drive snapshot. Keeping the GitHub Artifact restore."
+            exit 0
+          fi
+
+          DRIVE_RESTORED_RUN_ID="$(python3 - "$POINTER_FILE" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              pointer = json.load(handle)
+          run_id = str(pointer.get("run_id", ""))
+          if not run_id.isdigit():
+              raise SystemExit("Verified Drive pointer has an invalid run_id")
+          print(run_id)
+          PY
+          )"
+
+          DRIVE_RESTORE_STATUS=0
+          if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh" \
+            "$RESTORE_DIR" "$RUNNER_TEMP" "$DRIVE_RESTORED_RUN_ID" "" \
+            "$RUNNER_TEMP/drive-restore-summary.txt" "$RUNNER_TEMP/drive-restore-verified.txt"; then
+            :
+          else
+            DRIVE_RESTORE_STATUS=$?
+            if [ "$DRIVE_RESTORE_STATUS" -eq 2 ]; then
+              echo "::error::FATAL: Google Drive restore rollback was incomplete. The external rollback copy was retained under RUNNER_TEMP; stopping before artifact fallback, services, or snapshot."
+              exit 2
+            fi
+            echo "::warning::No usable archive could be restored from Google Drive. Keeping existing artifact state."
+            rm -rf "$RESTORE_DIR"
+            exit 0
+          fi
+
+          DRIVE_RESTORE_SKIPPED="$(awk -F= '$1 == "skipped" { print $2 }' "$RUNNER_TEMP/drive-restore-summary.txt")"
+          if [[ "$DRIVE_RESTORE_SKIPPED" =~ ^[0-9]+$ ]] && [ "$DRIVE_RESTORE_SKIPPED" -gt 0 ]; then
+            echo "incomplete=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Drive snapshot was only partially restored; checking the matching GitHub artifact for missing/corrupt components."
+          else
+            echo "Google Drive snapshot restored without skipped components."
+          fi
+          echo "run_id=$DRIVE_RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+          echo "Google Drive snapshot restore completed for runner $RUNNER_ID: $SNAPSHOT_DIR"
+
+
+      - name: Find Previous Workspace Snapshot
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        id: previous
+        uses: actions/github-script@v7
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+          PREDECESSOR_ARTIFACT_ID: ${{ steps.handoff_gate.outputs.artifact_id }}
+          PREDECESSOR_ARTIFACT_NAME: ${{ steps.handoff_gate.outputs.artifact_name }}
+          RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
+          DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
+          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
+          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
+          SOURCE_REPOSITORY: ${{ steps.persistence.outputs.source_repository }}
+          SOURCE_RUN_NUMBER: ${{ steps.persistence.outputs.source_run_number }}
+          SOURCE_RUN_ID: ${{ steps.persistence.outputs.source_run_id }}
+          SOURCE_ARTIFACT_ID: ${{ steps.persistence.outputs.source_artifact_id }}
+          SOURCE_ARTIFACT_NAME: ${{ steps.persistence.outputs.source_artifact_name }}
+          SOURCE_WORKFLOW_PATH: ${{ steps.persistence.outputs.source_workflow_path }}
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const sourceGithub = process.env.SOURCE_REPO_TOKEN
+              ? require("@actions/github").getOctokit(process.env.SOURCE_REPO_TOKEN)
+              : github;
+            const selectPreviousRunnerArtifact = require(
+              process.env.GITHUB_WORKSPACE + "/.github/scripts/select-previous-runner-artifact.js"
+            );
+            await selectPreviousRunnerArtifact({ github, context, core, sourceGithub });
+      - name: Restore Previous Workspace (pinned then bounded fallback)
+        id: restore
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (steps.previous.outputs.candidates != '[]') }}
+        env:
+          RESTORE_CANDIDATES: ${{ steps.previous.outputs.candidates }}
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
+          DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
+          DRIVE_RESTORED_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
+        run: |
+          set -Eeuo pipefail
+
+          python3 - "$RESTORE_CANDIDATES" "$RUNNER_TEMP/restore-candidates.jsonl" <<'PY'
+          import base64
+          import json
+          import sys
+          candidates = json.loads(sys.argv[1])
+          if not isinstance(candidates, list) or not candidates or len(candidates) > 3:
+              raise SystemExit("Restore selector must provide between one and three candidates")
+          with open(sys.argv[2], "w", encoding="utf-8") as handle:
+              for item in candidates:
+                  handle.write(base64.b64encode(json.dumps(item).encode()).decode() + "\n")
+          PY
+
+          mapfile -t CANDIDATES < "$RUNNER_TEMP/restore-candidates.jsonl"
+          echo "### Snapshot restore attempts" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Attempt | Repository | Artifact | Artifact ID | Run | Selection reason | Format / components | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---:|---|---|---:|---:|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+
+          ATTEMPT=0
+          RESTORE_SUCCEEDED=false
+          LAST_FAILURE="No candidate was attempted."
+
+          for encoded in "${CANDIDATES[@]}"; do
+            ATTEMPT=$((ATTEMPT + 1))
+            candidate="$(printf '%s' "$encoded" | base64 --decode)"
+            readarray -t META < <(python3 - "$candidate" <<'PY'
+          import json, sys
+          item = json.loads(sys.argv[1])
+          for key in ("repository", "run_id", "artifact_id", "artifact_name",
+                      "artifact_created_at", "run_number", "run_attempt",
+                      "head_sha", "selection_reason"):
+              print(str(item.get(key, "")))
+          PY
+            )
+            REPOSITORY="${META[0]}"
+            SOURCE_RUN_ID="${META[1]}"
+            ARTIFACT_ID="${META[2]}"
+            ARTIFACT_NAME="${META[3]}"
+            CREATED_AT="${META[4]}"
+            RUN_NUMBER="${META[5]}"
+            RUN_ATTEMPT="${META[6]}"
+            HEAD_SHA="${META[7]}"
+            SELECTION_REASON="${META[8]}"
+
+            echo "::group::Restore attempt $ATTEMPT/3: $ARTIFACT_NAME"
+            echo "Artifact ID: $ARTIFACT_ID"
+            echo "Repository: $REPOSITORY"
+            echo "Workflow run: #$RUN_NUMBER (ID $SOURCE_RUN_ID, attempt $RUN_ATTEMPT)"
+            echo "Artifact created at: $CREATED_AT"
+            echo "Source commit: $HEAD_SHA"
+            echo "Selection reason: $SELECTION_REASON"
+
+            ZIP_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.zip"
+            RESTORE_DIR="$RUNNER_TEMP/restore-attempt-$ATTEMPT"
+            LOG_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT.log"
+            SUMMARY_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-summary.txt"
+            VERIFIED_FILE="$RUNNER_TEMP/restore-attempt-$ATTEMPT-verified.txt"
+            rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+            mkdir -p "$RESTORE_DIR"
+
+            if ! curl -fsSL               -H "Authorization: Bearer $GH_TOKEN"               -H "Accept: application/vnd.github+json"               "https://api.github.com/repos/$REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip"               -o "$ZIP_FILE"; then
+              LAST_FAILURE="Artifact ZIP download failed."
+              echo "::warning::$LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              continue
+            fi
+
+            if ! unzip -q "$ZIP_FILE" -d "$RESTORE_DIR"; then
+              LAST_FAILURE="Artifact ZIP could not be extracted."
+              echo "::warning::$LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | format: -; restored: -; skipped: - | $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              continue
+            fi
+
+            SKIP_DRIVE_ARGS=()
+            if [[ "$DRIVE_RESTORE_INCOMPLETE" == "true" &&
+                  "$SOURCE_RUN_ID" == "$DRIVE_RESTORED_RUN_ID" &&
+                  -s "$DRIVE_RESTORED_VERIFIED_FILE" ]]; then
+              SKIP_DRIVE_ARGS=("$DRIVE_RESTORED_VERIFIED_FILE")
+              echo "Matching artifact selected after partial Drive restore; already-restored Drive components will be preserved."
+            fi
+
+            RESTORE_STATUS=0
+            if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh"               "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$ARTIFACT_NAME"               "$SUMMARY_FILE" "$VERIFIED_FILE" "${SKIP_DRIVE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
+              RESTORE_SUCCEEDED=true
+              # Keep the exact verified artifact extraction available until carry-forward
+              # finishes. Move it within RUNNER_TEMP; never copy it into a live mount.
+              python3 "$GITHUB_WORKSPACE/.github/scripts/preserve_restore_source.py" \
+                --source "$RESTORE_DIR" \
+                --temp-root "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+              cp "$SUMMARY_FILE" "$RUNNER_TEMP/artifact-restore-summary.txt"
+              cp "$VERIFIED_FILE" "$RUNNER_TEMP/artifact-restore-verified.txt"
+              echo "restore_succeeded=true" >> "$GITHUB_OUTPUT"
+              echo "selected_run_id=$SOURCE_RUN_ID" >> "$GITHUB_OUTPUT"
+              echo "selected_artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
+              echo "selected_artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+              echo "selected_repository=$REPOSITORY" >> "$GITHUB_OUTPUT"
+              echo "Attempt $ATTEMPT succeeded."
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $(tr '\n' ';' < "$SUMMARY_FILE") | success |" >> "$GITHUB_STEP_SUMMARY"
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+              break
+            else
+              RESTORE_STATUS=$?
+              if [ "$RESTORE_STATUS" -eq 2 ]; then
+                echo "::error::FATAL: Artifact restore rollback was incomplete. The external rollback copy was retained under RUNNER_TEMP; refusing to try another candidate or start session services."
+                exit 2
+              fi
+              LAST_FAILURE="$(tail -n 1 "$LOG_FILE" 2>/dev/null || echo 'Restore command failed without a diagnostic.')"
+              RESTORE_DETAILS="format: unavailable; restored: 0; skipped: 0"
+              if [ -s "$SUMMARY_FILE" ]; then
+                RESTORE_DETAILS="$(tr '\n' ';' < "$SUMMARY_FILE")"
+              fi
+              echo "::warning::Restore attempt $ATTEMPT failed: $LAST_FAILURE"
+              echo "| $ATTEMPT | $REPOSITORY | $ARTIFACT_NAME | $ARTIFACT_ID | $RUN_NUMBER | $SELECTION_REASON | $RESTORE_DETAILS | failed: $LAST_FAILURE |" >> "$GITHUB_STEP_SUMMARY"
+              # Only this attempt's download/extraction staging is removed. Any
+              # earlier successfully restored component remains untouched.
+              rm -rf "$RESTORE_DIR" "$ZIP_FILE"
+              echo "::endgroup::"
+            fi
+          done
+
+          if [[ "$RESTORE_SUCCEEDED" != "true" ]]; then
+            echo "::error::All eligible snapshot restore candidates were exhausted. Last failure: $LAST_FAILURE"
+            exit 1
+          fi
+          echo "Snapshot restore completed successfully."
+
+      - name: Verify Restored Bind Mount Visibility
+        id: mount_check_after_restore
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
+            "$RUNNER_TEMP/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
+            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
+            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
+            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
+            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
+            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
+            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
+
+      - name: Migrate Legacy Project and OMX Session Data
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always() && steps.previous.outcome != 'failure' && steps.restore.outcome != 'failure' && steps.drive_restore.outcome != 'failure') }}
+        run: |
+          set -euo pipefail
+
+          MIGRATION_ROOT="$RUNNER_TEMP/remote-workspace/.pizzabi-session-migration"
+          [ -d "$MIGRATION_ROOT" ] || {
+            echo "No one-time session migration bundle found."
+            exit 0
+          }
+
+          directory_has_entries() {
+            [ -d "$1" ] && find "$1" -mindepth 1 -maxdepth 1 -print -quit | grep -q .
+          }
+
+          if [ -d "$MIGRATION_ROOT/Projects" ]; then
+            if directory_has_entries "$RUNNER_TEMP/remote-projects"; then
+              echo "::warning::Skipping legacy Projects migration because the new Projects archive already contains data."
+            else
+              cp -a "$MIGRATION_ROOT/Projects/." "$RUNNER_TEMP/remote-projects/"
+              echo "Migrated legacy /home/remote/Projects into its persistent mount."
+            fi
+          fi
+
+          if [ -d "$MIGRATION_ROOT/omx-home" ]; then
+            if directory_has_entries "$RUNNER_TEMP/remote-omx-home-data"; then
+              echo "::warning::Skipping home OMX migration because the new OMX archive already contains data."
+            else
+              cp -a "$MIGRATION_ROOT/omx-home/." "$RUNNER_TEMP/remote-omx-home-data/"
+              echo "Migrated legacy ~/.omx state into its persistent mount."
+            fi
+          fi
+
+          rm -rf "$MIGRATION_ROOT"
+          echo "Legacy session migration bundle processed."
+
+
+      - name: Restore Ownership and Start Session Services
+        id: services
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        env:
+          PREDECESSOR_SESSION_ENDED_AT: ${{ steps.handoff_gate.outputs.predecessor_session_ended_at }}
+        run: |
+          set -euo pipefail
+
+          # Restored files are host-created but mounted into the running container.
+          # Repair each persisted mount before starting services. The prepared
+          # hermes-agent checkout stays separate from restored user state.
+          docker exec -u 0 linux-remote bash -s <<'RESTORE_OWNERSHIP'
+          set -Eeuo pipefail
+          for path in \
+            /workspace \
+            /home/remote/Projects \
+            /home/remote/.omx \
+            /home/remote/.omx-runs \
+            /home/remote/.local/share/opencode \
+            /home/remote/.config/opencode \
+            /claude-data \
+            /claude-json \
+            /home/remote/.codex \
+            /shell-state \
+            /herdr-config \
+            /home/remote/.herdr/worktrees \
+            /cargo-home; do
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            chown -R remote:remote "$path"
+          done
+
+          mkdir -p /home/remote/.hermes
+          chown remote:remote /home/remote/.hermes
+          find /home/remote/.hermes -mindepth 1 -maxdepth 1 ! -name hermes-agent \
+            -exec chown -R remote:remote {} +
+
+          su - remote -s /bin/bash <<'HERMES_POST_RESTORE'
+            set -Eeuo pipefail
+            export PATH="$HOME/.local/bin:$PATH"
+
+            if [ ! -x "$HOME/.local/bin/hermes" ] ||
+               [ ! -d "$HOME/.hermes/hermes-agent/.git" ] ||
+               ! "$HOME/.local/bin/hermes" --help >/dev/null 2>&1; then
+              echo "Hermes Agent checkout or CLI is missing/incomplete; installing after restore."
+              curl -fsSL https://hermes-agent.nousresearch.com/install.sh |
+                bash -s -- --non-interactive
+            else
+              echo "Prepared Hermes Agent checkout and CLI are intact; skipping a second install."
+            fi
+
+            test -x "$HOME/.local/bin/hermes"
+            "$HOME/.local/bin/hermes" --help >/dev/null
+            chmod 700 "$HOME/.hermes"
+            [ ! -f "$HOME/.hermes/.env" ] || chmod 600 "$HOME/.hermes/.env"
+            [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
+            # The component restore replaces the previous logs directory too.
+            mkdir -p "$HOME/.hermes/logs"
+
+            # External-identity gateway startup must be after persisted state restore.
+            if [ -s "$HOME/.hermes/config.yaml" ]; then
+              if pgrep -u "$(id -u)" -f '[h]ermes gateway run' >/dev/null 2>&1; then
+                echo "A Hermes gateway process is already running."
+              else
+                nohup bash -c 'exec "$HOME/.local/bin/hermes" gateway run' \
+                  >> "$HOME/.hermes/logs/gateway.log" 2>&1 </dev/null &
+                echo "$!" | sudo tee /run/hermes-gateway.pid >/dev/null
+                sleep 3
+                if kill -0 "$(cat /run/hermes-gateway.pid)" 2>/dev/null; then
+                  echo "Hermes gateway started after restore; log: ~/.hermes/logs/gateway.log"
+                else
+                  sudo rm -f /run/hermes-gateway.pid
+                  echo "::warning::Hermes gateway did not remain running. Check ~/.hermes/logs/gateway.log and run 'hermes doctor'."
+                fi
+              fi
+            else
+              echo "Hermes CLI is ready. Gateway start is deferred until ~/.hermes/config.yaml is configured."
+            fi
+          HERMES_POST_RESTORE
+          /usr/sbin/sshd -t
+          RESTORE_OWNERSHIP
+
           docker exec -d linux-remote /usr/sbin/sshd -D -e
+          SSH_READY_EPOCH="$(date +%s)"
+          SSH_READY_AT="$(date -u -Iseconds)"
+          echo "services_started_at=$SSH_READY_AT" >> "$GITHUB_OUTPUT"
+          echo "SSH daemon started after the predecessor snapshot gate at $SSH_READY_AT."
+
+          if [ -n "$PREDECESSOR_SESSION_ENDED_AT" ]; then
+            PREDECESSOR_END_EPOCH="$(date -u -d "$PREDECESSOR_SESSION_ENDED_AT" +%s)"
+            HANDOFF_GAP_SECONDS=$((SSH_READY_EPOCH - PREDECESSOR_END_EPOCH))
+            echo "sshd_start_gap_seconds=$HANDOFF_GAP_SECONDS" >> "$GITHUB_OUTPUT"
+            echo "Predecessor Maintain-step-end to SSHD-process-start gap: ${HANDOFF_GAP_SECONDS}s."
+          else
+            echo "::notice::Predecessor session-end timestamp is unavailable; measure SSH readiness from run logs."
+          fi
 
       - name: Run Additional Terminal Utilities
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
           if [ -f "$GITHUB_WORKSPACE/Download.sh" ]; then
@@ -965,6 +1154,7 @@ jobs:
           fi
 
       - name: Start Agent Proxy Services
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
 
@@ -1060,6 +1250,7 @@ jobs:
           START_AGENT_PROXIES
 
       - name: Verify Agent Proxy Services
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         run: |
           set -euo pipefail
           docker exec -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -lc '
@@ -1079,6 +1270,9 @@ jobs:
           '
 
       - name: Verify Development Environment and SSH
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        env:
+          PREDECESSOR_SESSION_ENDED_AT: ${{ steps.handoff_gate.outputs.predecessor_session_ended_at }}
         run: |
           set -euo pipefail
           TS_IP="$(tailscale ip -4 | head -n 1)"
@@ -1097,6 +1291,19 @@ jobs:
             echo "SSH port 2222 is not reachable."
             docker logs linux-remote || true
             exit 1
+          fi
+
+          SSH_READY_EPOCH="$(date +%s)"
+          SSH_READY_AT="$(date -u -Iseconds)"
+          echo "ssh_ready_at=$SSH_READY_AT" >> "$GITHUB_OUTPUT"
+          echo "Successor SSH became reachable at $SSH_READY_AT."
+          if [ -n "$PREDECESSOR_SESSION_ENDED_AT" ]; then
+            PREDECESSOR_END_EPOCH="$(date -u -d "$PREDECESSOR_SESSION_ENDED_AT" +%s)"
+            HANDOFF_GAP_SECONDS=$((SSH_READY_EPOCH - PREDECESSOR_END_EPOCH))
+            echo "handoff_ready_gap_seconds=$HANDOFF_GAP_SECONDS" >> "$GITHUB_OUTPUT"
+            echo "Measured predecessor Maintain-step-end to successor SSH-ready gap: ${HANDOFF_GAP_SECONDS}s."
+          else
+            echo "::notice::No predecessor-end timestamp available; this is a manual/nonstandard start."
           fi
 
           docker exec linux-remote su - remote -s /bin/bash -c '
@@ -1127,7 +1334,12 @@ jobs:
           '
 
       - name: Maintain Remote Linux Session
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         id: maintain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CONTINUE_RUNNER: ${{ inputs.continue_runner }}
+          HANDOFF_LEAD_SECONDS: ${{ vars.RUNNER_HANDOFF_LEAD_SECONDS || '360' }}
         run: |
           set -euo pipefail
           TS_IP="$(tailscale ip -4 | head -n 1)"
@@ -1169,9 +1381,17 @@ jobs:
           ROTATION_DEADLINE_EPOCH=$((JOB_STARTED_EPOCH + SESSION_LIFETIME_SECONDS))
           NOW_EPOCH="$(date +%s)"
           SESSION_BUDGET_SECONDS=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
+          HANDOFF_LEAD_SECONDS="${HANDOFF_LEAD_SECONDS:-360}"
+          if ! [[ "$HANDOFF_LEAD_SECONDS" =~ ^[0-9]+$ ]] ||
+             (( HANDOFF_LEAD_SECONDS < 60 || HANDOFF_LEAD_SECONDS > 1800 )); then
+            echo "::warning::Invalid RUNNER_HANDOFF_LEAD_SECONDS; using measured default 360s."
+            HANDOFF_LEAD_SECONDS=360
+          fi
+          HANDOFF_DISPATCHED=false
 
           if (( SESSION_BUDGET_SECONDS > 0 )); then
-            echo "Runner rotation threshold: 5 hours 40 minutes from job start."
+            echo "Runner rotation threshold: 340 minutes from job start (5h40); 20-minute finalization reserve remains."
+            echo "Successor preparation lead: ${HANDOFF_LEAD_SECONDS}s (default: ~220s measured prep + ~140s margin)."
             echo "Time remaining before rotation: $((SESSION_BUDGET_SECONDS / 60)) minutes."
             while (( $(date +%s) < ROTATION_DEADLINE_EPOCH )); do
               if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null)" != "true" ]; then
@@ -1182,6 +1402,20 @@ jobs:
 
               NOW_EPOCH="$(date +%s)"
               REMAINING=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
+              if [[ "$CONTINUE_RUNNER" == "true" &&
+                    "$RUNNER_ENABLE_EARLY_HANDOFF" == "true" &&
+                    "$RUNNER_ENABLE_OVERLAP" == "true" ]] &&
+                 (( REMAINING <= HANDOFF_LEAD_SECONDS )) &&
+                 [[ "$HANDOFF_DISPATCHED" != "true" ]]; then
+                echo "[$(date -Is)] Early successor dispatch: remaining=${REMAINING}s lead=${HANDOFF_LEAD_SECONDS}s predecessor=${GITHUB_RUN_ID}."
+                if node "$GITHUB_WORKSPACE/.github/scripts/dispatch-next-runner.js"; then
+                  HANDOFF_DISPATCHED=true
+                  echo "[$(date -Is)] Successor dispatch confirmed or already exists for predecessor ${GITHUB_RUN_ID}."
+                else
+                  echo "::warning::Early successor dispatch failed; retrying idempotently on the next timer tick."
+                fi
+              fi
+
               SLEEP_FOR=$(( REMAINING < 60 ? REMAINING : 60 ))
               echo "[$(date -Is)] Runner active; $((REMAINING / 60)) minutes until planned rotation."
               sleep "$SLEEP_FOR"
@@ -1196,7 +1430,7 @@ jobs:
           echo "The 5h40 runner lifetime completed. Starting cleanup and snapshot."
 
       - name: Flush Herdr Sessions Before Snapshot
-        if: always()
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
 
@@ -1225,7 +1459,7 @@ jobs:
           echo "Remote filesystem sync completed before snapshot."
 
       - name: Stop Remote Agent and Proxy Processes
-        if: always()
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
           if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
@@ -1299,7 +1533,7 @@ jobs:
           CONTAINER_SHUTDOWN
 
       - name: Quiesce Remote Writers Before Snapshot
-        if: always()
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
           if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
@@ -1318,7 +1552,7 @@ jobs:
 
       - name: Cleanup Generated Workspace and Cargo Build Caches
         id: cleanup
-        if: always()
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
 
@@ -1426,19 +1660,66 @@ jobs:
               "$RUNNER_TEMP/remote-hermes-data" || true
           fi
 
+          HERMES_ROOT="$RUNNER_TEMP/remote-hermes-data"
+          HERMES_AGENT="$HERMES_ROOT/hermes-agent"
+          echo "Hermes layout inventory before snapshot (names, sizes and metadata only; no file contents or credentials):"
+          du -sh "$HERMES_ROOT" "$HERMES_AGENT" 2>/dev/null || true
+
+          echo "Persisted Hermes root entries outside the installer checkout:"
+          for entry in "$HERMES_ROOT"/* "$HERMES_ROOT"/.[!.]*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            [ "$(basename "$entry")" = "hermes-agent" ] && continue
+            du -sh "$entry" 2>/dev/null || true
+          done
+
+          if [ -d "$HERMES_AGENT/.git" ]; then
+            echo "Hermes installer checkout top-level entries:"
+            find "$HERMES_AGENT" -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort
+            echo "Hermes installer checkout revision: $(git -C "$HERMES_AGENT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+            echo "Hermes installer checkout worktree status entries: $(git -C "$HERMES_AGENT" status --porcelain --untracked-files=all 2>/dev/null | wc -l | tr -d ' ')"
+            for entry in .git .venv venv env node_modules __pycache__ .pytest_cache .mypy_cache .ruff_cache .cache; do
+              [ -e "$HERMES_AGENT/$entry" ] || [ -L "$HERMES_AGENT/$entry" ] || continue
+              du -sh "$HERMES_AGENT/$entry" 2>/dev/null || true
+            done
+          else
+            echo "::warning::Expected Hermes source checkout was not detected; inspect Hermes layout inventory."
+          fi
+
           echo "Cleanup finished. Project sources and installed tools are retained."
+
+      - name: Verify Bind Mount Visibility Before Snapshot
+        id: mount_check_before_snapshot
+        if: ${{ always() && steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
+            "$RUNNER_TEMP/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
+            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
+            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
+            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
+            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
+            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
+            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
 
       - name: Create Workspace Snapshot
         id: snapshot
         timeout-minutes: 15
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
-        if: always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && steps.mount_check_before_snapshot.outcome == 'success' && (always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')) }}
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           CARRY_FORWARD_MAX_GENERATION: ${{ vars.CARRY_FORWARD_MAX_GENERATION || '3' }}
           CARRY_FORWARD_BUDGET_SECONDS: ${{ vars.CARRY_FORWARD_BUDGET_SECONDS || '120' }}
-          ARTIFACT_RESTORE_DIR: ${{ runner.temp }}/workspace-restore/${{ steps.previous.outputs.artifact_name }}
+          ARTIFACT_RESTORE_DIR: ${{ steps.restore.outputs.restore_source_dir || '/nonexistent' }}
           DRIVE_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/drive-restore-summary.txt
           DRIVE_RESTORE_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
           ARTIFACT_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/artifact-restore-summary.txt
@@ -1485,15 +1766,23 @@ jobs:
             local exclusions_file=/dev/null
             local stage_attempts=3
             local -a TAR_EXCLUDES=()
+            local -a RSYNC_EXCLUDES=()
 
             if [ "${1:-}" = "--build-excludes" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
               shift
+            elif [ "$name" = "hermes-data" ] &&
+                 [ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]; then
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
             if [ "$name" = "opencode-data" ]; then stage_attempts=5; fi
             mapfile -t TAR_EXCLUDES < <(
               python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
-                --exclusions "$exclusions_file" --print-tar-args
+                --exclusions "$exclusions_file" --component "$name" --print-tar-args
+            )
+            mapfile -t RSYNC_EXCLUDES < <(
+              python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+                --exclusions "$exclusions_file" --component "$name" --print-rsync-args
             )
 
             started="$(date +%s)"
@@ -1534,7 +1823,7 @@ jobs:
                   [ "$remaining" -gt 0 ] || break
                   rc=0
                   timeout --signal=TERM --kill-after=5s "${remaining}s" \
-                    rsync -aH "${TAR_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
+                    rsync -aH "${RSYNC_EXCLUDES[@]}" "$source_dir/" "$staged_source/" || rc=$?
                   if [ "$rc" -eq 0 ]; then
                     staged=true
                     break
@@ -1548,6 +1837,20 @@ jobs:
                   FAILED_ARCHIVES+=("$name (staging failed)")
                   echo "::endgroup::"
                   return 0
+                fi
+
+                # Validate only the staged SQLite files. OpenCode processes were stopped
+                # and writers quiesced before this rsync; live session files are untouched.
+                if [[ "$name" == "opencode-data" || "$name" == "opencode-config" ]]; then
+                  remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
+                  if [ "$remaining" -le 0 ] || ! timeout --signal=TERM --kill-after=5s "${remaining}s" \
+                    python3 "$GITHUB_WORKSPACE/.github/scripts/check_sqlite_integrity.py" "$staged_source"; then
+                    rm -rf "$staged_source" || true
+                    echo "::error::OpenCode staged SQLite integrity check failed for $name; current archive rejected and carry-forward will be attempted."
+                    FAILED_ARCHIVES+=("$name (archive/validation failed)")
+                    echo "::endgroup::"
+                    return 0
+                  fi
                 fi
                 ;;
             esac
@@ -1564,7 +1867,7 @@ jobs:
                 remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
                 if [ "$remaining" -gt 0 ] && timeout --signal=TERM --kill-after=5s "${remaining}s" \
                   python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
-                    --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file"; then
+                    --source "$staged_source" --archive "$temporary" --exclusions "$exclusions_file" --component "$name"; then
                   if mv "$temporary" "$output"; then
                     validated=true
                     break
@@ -1650,6 +1953,20 @@ jobs:
           else
             mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
             mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
+          fi
+
+          if ! python3 "$GITHUB_WORKSPACE/.github/scripts/enforce_snapshot_coverage.py" \
+            --successful-file "$SUCCESSFUL_FILE" \
+            --restored-file "$DRIVE_RESTORE_VERIFIED_FILE" \
+            --restored-file "$ARTIFACT_RESTORE_VERIFIED_FILE" \
+            --manifest-dir "$RUNNER_TEMP/google-drive-restore" \
+            --manifest-dir "$ARTIFACT_RESTORE_DIR" \
+            --source "workspace=$RUNNER_TEMP/remote-workspace" \
+            --source "opencode-data=$RUNNER_TEMP/remote-opencode-data" \
+            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config"; then
+            echo "::error::Snapshot non-regression guard rejected publication."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 1
           fi
 
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then
@@ -1762,16 +2079,26 @@ jobs:
           docker rm -f linux-remote 2>/dev/null || true
           echo "Ubuntu container removed."
 
-      - name: Start Next Remote Runner Session
-        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' }}
+      - name: Start Next Remote Runner Session (serialized fallback)
+        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' && (env.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || env.RUNNER_ENABLE_OVERLAP != 'true') }}
         uses: actions/github-script@v7
         with:
           github-token: ${{ github.token }}
           script: |
-            const dispatchNextRunner = require(
-              process.env.GITHUB_WORKSPACE + "/.github/scripts/dispatch-next-runner.js"
+            const branch = context.ref.startsWith("refs/heads/")
+              ? context.ref.slice("refs/heads/".length)
+              : context.ref;
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "arch-remote.yml",
+              ref: branch,
+              inputs: { continue_runner: "true" },
+            });
+            core.notice(
+              "The 5h40 runner snapshot was uploaded; the next serialized runner session was queued on " +
+              branch + "."
             );
-            await dispatchNextRunner({ github, context, core });
 
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup

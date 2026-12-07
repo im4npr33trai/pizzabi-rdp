@@ -95,7 +95,63 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
     }
   }
 
+  async function addPredecessorArtifact() {
+    const predecessorRunId = String(process.env.PREDECESSOR_RUN_ID || "");
+    const predecessorArtifactId = String(process.env.PREDECESSOR_ARTIFACT_ID || "");
+    const predecessorArtifactName = String(process.env.PREDECESSOR_ARTIFACT_NAME || "");
+    if (mode === "pinned" || !/^\d+$/.test(predecessorRunId) ||
+        !/^\d+$/.test(predecessorArtifactId) || !predecessorArtifactName) return;
+
+    const [owner, repo] = currentRepository.split("/");
+    try {
+      const runResponse = await github.rest.actions.getWorkflowRun({
+        owner, repo, run_id: Number(predecessorRunId)
+      });
+      const run = runResponse.data;
+      const attempt = Number(run.run_attempt || 1);
+      const expectedName = "linux-remote-workspace-" + runnerId + "-" +
+        predecessorRunId + "-" + attempt;
+      if (run.path !== ".github/workflows/arch-remote.yml" ||
+          run.head_branch !== process.env.TARGET_BRANCH ||
+          predecessorArtifactName !== expectedName) {
+        core.warning("Predecessor artifact metadata does not match this runner workflow/branch.");
+        return;
+      }
+      const artifactResponse = await github.rest.actions.listWorkflowRunArtifacts({
+        owner, repo, run_id: Number(predecessorRunId), per_page: 100
+      });
+      const artifact = artifactResponse.data.artifacts.find(item =>
+        String(item.id) === predecessorArtifactId &&
+        item.name === expectedName &&
+        item.expired !== true
+      );
+      if (!artifact) {
+        core.warning("The handoff predecessor artifact disappeared or expired before restore selection.");
+        return;
+      }
+      candidates.push({
+        repository: currentRepository,
+        run_id: String(run.id),
+        artifact_id: String(artifact.id),
+        artifact_name: artifact.name,
+        artifact_created_at: artifact.created_at,
+        run_number: String(run.run_number),
+        run_attempt: String(attempt),
+        head_sha: run.head_sha || "",
+        head_branch: run.head_branch || "",
+        selection_reason: "predecessor artifact uploaded for handoff"
+      });
+      seenArtifacts.add(String(artifact.id));
+      core.notice("Prioritizing uploaded predecessor artifact " + artifact.name +
+        " before older completed snapshots.");
+    } catch (error) {
+      core.warning("Could not revalidate the uploaded predecessor artifact: " +
+        (error.message || String(error)));
+    }
+  }
+
   await addPinned();
+  await addPredecessorArtifact();
 
   if (mode !== "pinned") {
     const rolling = [];
