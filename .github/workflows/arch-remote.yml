@@ -693,7 +693,7 @@ jobs:
 
       - name: Restore Google Drive Snapshot
         id: drive_restore
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (steps.drive.outputs.enabled == 'true') }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.handoff_gate.outputs.artifact_id == '' && (steps.drive.outputs.enabled == 'true') }}
         env:
           DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
           SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
@@ -801,6 +801,9 @@ jobs:
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+          PREDECESSOR_ARTIFACT_ID: ${{ steps.handoff_gate.outputs.artifact_id }}
+          PREDECESSOR_ARTIFACT_NAME: ${{ steps.handoff_gate.outputs.artifact_name }}
           RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
           DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
           DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}

@@ -7,7 +7,14 @@ function makeApi(repository, runIds) {
   return {
     rest: {
       actions: {
-        async getWorkflowRun() {
+        async getWorkflowRun({ run_id }) {
+          if (String(run_id) === String(process.env.PREDECESSOR_RUN_ID)) {
+            return { data: {
+              id: Number(run_id), run_number: 130, path: ".github/workflows/arch-remote.yml",
+              status: "in_progress", conclusion: null, run_attempt: 1,
+              head_sha: "predecessor-sha", head_branch: "Singh"
+            }};
+          }
           return { data: {
             id: Number(process.env.SOURCE_RUN_ID), run_number: 55, path: ".github/workflows/arch-remote.yml",
             status: "completed", conclusion: "success", run_attempt: 1,
@@ -36,7 +43,7 @@ function makeApi(repository, runIds) {
   };
 }
 
-async function run(mode) {
+async function run(mode, predecessor = "") {
   process.env.RESTORE_MODE = mode;
   process.env.RUNNER_ID = "pizzabi-remote-01";
   process.env.SOURCE_REPOSITORY = "im4npr33trai/pizzabi-rdp";
@@ -49,6 +56,10 @@ async function run(mode) {
   process.env.TARGET_BRANCH = "Singh";
   process.env.DRIVE_RESTORED = "false";
   process.env.DRIVE_RESTORE_INCOMPLETE = "false";
+  process.env.PREDECESSOR_RUN_ID = predecessor;
+  process.env.PREDECESSOR_ARTIFACT_ID = predecessor ? "1300" : "";
+  process.env.PREDECESSOR_ARTIFACT_NAME = predecessor
+    ? "linux-remote-workspace-pizzabi-remote-01-" + predecessor + "-1" : "";
   const outputs = {};
   const core = {
     setOutput(key, value) { outputs[key] = value; },
@@ -74,6 +85,11 @@ async function run(mode) {
 
   const latest = await run("latest");
   assert.deepEqual(latest.map(item => item.run_id), ["130", "125", "120"]);
+
+  const handoffLatest = await run("latest", "130");
+  assert.equal(handoffLatest[0].run_id, "130");
+  assert.equal(handoffLatest[0].selection_reason, "predecessor artifact uploaded for handoff");
+  assert.deepEqual(handoffLatest.slice(1).map(item => item.run_id), ["125", "120"]);
 
   const pinned = await run("pinned");
   assert.equal(pinned.length, 1);
