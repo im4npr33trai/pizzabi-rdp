@@ -1817,6 +1817,20 @@ jobs:
                   echo "::endgroup::"
                   return 0
                 fi
+
+                # Validate only the staged SQLite files. OpenCode processes were stopped
+                # and writers quiesced before this rsync; live session files are untouched.
+                if [[ "$name" == "opencode-data" || "$name" == "opencode-config" ]]; then
+                  remaining=$((SNAPSHOT_DEADLINE - $(date +%s)))
+                  if [ "$remaining" -le 0 ] || ! timeout --signal=TERM --kill-after=5s "${remaining}s" \
+                    python3 "$GITHUB_WORKSPACE/.github/scripts/check_sqlite_integrity.py" "$staged_source"; then
+                    rm -rf "$staged_source" || true
+                    echo "::error::OpenCode staged SQLite integrity check failed for $name; current archive rejected and carry-forward will be attempted."
+                    FAILED_ARCHIVES+=("$name (archive/validation failed)")
+                    echo "::endgroup::"
+                    return 0
+                  fi
+                fi
                 ;;
             esac
 
@@ -1918,6 +1932,18 @@ jobs:
           else
             mapfile -t SUCCESSFUL_ARCHIVES < "$SUCCESSFUL_FILE"
             mapfile -t FAILED_ARCHIVES < "$FAILED_FILE"
+          fi
+
+          if ! python3 "$GITHUB_WORKSPACE/.github/scripts/enforce_snapshot_coverage.py" \
+            --successful-file "$SUCCESSFUL_FILE" \
+            --restored-file "$DRIVE_RESTORE_VERIFIED_FILE" \
+            --restored-file "$ARTIFACT_RESTORE_VERIFIED_FILE" \
+            --source "workspace=$RUNNER_TEMP/remote-workspace" \
+            --source "opencode-data=$RUNNER_TEMP/remote-opencode-data" \
+            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config"; then
+            echo "::error::Snapshot non-regression guard rejected publication."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 1
           fi
 
           if [ "${#SUCCESSFUL_ARCHIVES[@]}" -eq 0 ]; then

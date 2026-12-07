@@ -33,6 +33,7 @@ jobs:
         run: |
           docker info >/dev/null
           docker pull ubuntu:24.04
+          docker pull python:3.12-slim
 
       - name: Check shell syntax
         shell: bash
