@@ -19,19 +19,17 @@ permissions:
   contents: read
   actions: write
 
-# With overlap disabled, preserve the last-known-good global queue.
-# Only explicit overlap opt-in gives declared successors predecessor-scoped groups.
+# Manual runs serialize together. A declared successor has its own predecessor-
+# scoped group and can prepare while that predecessor still owns the live session.
+# The API guard below rejects independent overlaps and any third active session.
 concurrency:
-  group: ${{ vars.RUNNER_ENABLE_OVERLAP == 'true' && format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') || 'ubuntu-remote-session' }}
+  group: ubuntu-remote-session-${{ github.ref_name }}-${{ inputs.predecessor_run_id || 'manual' }}
   cancel-in-progress: false
 
 jobs:
   secure-ssh:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    env:
-      RUNNER_ENABLE_OVERLAP: ${{ vars.RUNNER_ENABLE_OVERLAP || 'false' }}
-      RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
 
     steps:
       - name: Record Job Start Time
@@ -136,8 +134,6 @@ jobs:
               github, context, core,
               runnerId: process.env.RUNNER_ID,
               predecessorRunId: process.env.PREDECESSOR_RUN_ID,
-              staleAfterSeconds: Number(process.env.RUNNER_STALE_SESSION_SECONDS || 25200),
-              overlapEnabled: String(process.env.RUNNER_ENABLE_OVERLAP || "false").toLowerCase() === "true",
             });
 
       - name: Configure Google Drive Backup

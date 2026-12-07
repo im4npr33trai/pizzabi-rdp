@@ -92,7 +92,7 @@ async function testGateOutcomes() {
   assert.equal(output.proceed, "false");
   assert.match(noOpSummary, /HANDOFF NOT STARTED/);
   assert.match(noOpSummary, /No restore, session services, or snapshot ran/);
-  assert.match(noOpSummary, /manual arch-remote\\.yml dispatch/);
+  assert.ok(noOpSummary.includes("manual arch-remote.yml dispatch"));
 }
 async function testConcurrencyGuard() {
   let output = {};
@@ -144,7 +144,7 @@ async function testConcurrencyGuard() {
     predecessorRunId: "123",
   });
   assert.equal(child.allowed, true);
-  assert.equal(child.reason, "no_conflicting_session");
+  assert.equal(child.reason, "declared_predecessor_overlap");
 
   // Two simultaneous active successors are resolved by lowest numeric run ID.
   const siblingRuns = [

@@ -28,20 +28,10 @@ async function recordNoOp(core, heading, message) {
   if (core && typeof core.notice === "function") core.notice(message);
 }
 
-async function guardRunnerSession({
-  github, context, core, runnerId, predecessorRunId = "",
-  staleAfterSeconds = 25200, overlapEnabled = false, now = () => Date.now(),
-}) {
+async function guardRunnerSession({ github, context, core, runnerId, predecessorRunId = "" }) {
   if (!runnerId) throw new Error("Runner concurrency guard requires runner_id.");
   const predecessor = String(predecessorRunId || "");
-  if (predecessor && !/^\\d+$/.test(predecessor)) {
-    throw new Error("predecessor_run_id must be numeric.");
-  }
-  if (!Number.isFinite(staleAfterSeconds) ||
-      staleAfterSeconds < 3600 || staleAfterSeconds > 86400) {
-    throw new Error("Stale-run threshold must be between 3600 and 86400 seconds.");
-  }
-
+  if (predecessor && !/^\d+$/.test(predecessor)) throw new Error("predecessor_run_id must be numeric.");
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner: context.repo.owner,
     repo: context.repo.repo,
@@ -49,91 +39,40 @@ async function guardRunnerSession({
     per_page: 100,
   });
   const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+  const successorMarker = "Pizzabi handoff from " + predecessor;
+  const priorSuccessor = predecessor && runs.find((run) =>
+    String(run.id) !== String(context.runId) &&
+    isRunnerWorkflow(run) &&
+    (run.display_title === successorMarker || run.run_name === successorMarker)
+  );
   const active = runs.filter((run) =>
     String(run.id) !== String(context.runId) &&
     run.status !== "completed" &&
     isRunnerWorkflow(run)
   );
-
-  const successorMarker = "Pizzabi handoff from " + predecessor;
-  const activeSuccessors = predecessor ? active.filter((run) =>
-    run.display_title === successorMarker || run.run_name === successorMarker
-  ) : [];
-  const successorIds = new Set(activeSuccessors.map((run) => String(run.id)));
-  const electionIds = predecessor
-    ? [String(context.runId), ...successorIds]
-    : [String(context.runId)];
-  electionIds.sort((left, right) => {
-    const a = BigInt(left), b = BigInt(right);
-    return a < b ? -1 : a > b ? 1 : 0;
-  });
-  const electedSuccessorId = predecessor ? electionIds[0] : "";
-  const duplicateLoser = predecessor && electedSuccessorId !== String(context.runId);
-
-  const conflicts = active.filter((run) =>
-    String(run.id) !== predecessor && !successorIds.has(String(run.id))
-  );
+  const conflicts = active.filter((run) => !predecessor || String(run.id) !== predecessor);
+  const allowed = conflicts.length === 0 && !priorSuccessor;
   const allowedParent = active.find((run) => String(run.id) === predecessor);
-  const currentTime = now();
-  const staleConflicts = conflicts.filter((run) => {
-    const timestamp = Date.parse(run.run_started_at || run.created_at || run.updated_at || "");
-    return Number.isFinite(timestamp) &&
-      currentTime - timestamp >= staleAfterSeconds * 1000;
-  });
-
-  const allowed = conflicts.length === 0 && !duplicateLoser;
-  const reason = duplicateLoser
-    ? "duplicate_successor_not_elected"
-    : allowed && electionIds.length > 1
-      ? "deterministic_duplicate_successor_winner"
-      : allowed
-        ? (allowedParent ? "declared_predecessor_overlap" : "no_conflicting_session")
-        : (staleConflicts.length ? "active_session_stale" : "independent_session_already_active");
-
+  const reason = priorSuccessor
+    ? "successor_already_registered"
+    : allowed
+      ? (allowedParent ? "declared_predecessor_overlap" : "no_conflicting_session")
+      : "independent_session_already_active";
   output(core, "allowed", allowed);
   output(core, "reason", reason);
-  output(core, "active_run_ids", active.map((run) => String(run.id)).sort().join(","));
-  output(core, "elected_successor_run_id", electedSuccessorId);
-
-  if (!allowed) {
+  output(core, "active_run_ids", active.map((run) => run.id).join(","));
+  if (!allowed && priorSuccessor) {
+    warn(core, "A successor for predecessor " + predecessor + " already exists as run " +
+      priorSuccessor.id + ". This duplicate exits without restoring state, starting services, or writing a snapshot.");
+  } else if (!allowed) {
     const ids = conflicts.map((run) => "#" + run.run_number + " (" + run.id + ")").join(", ");
-    let message;
-    if (duplicateLoser) {
-      message = "Duplicate successor run " + context.runId + " did not win deterministic election. " +
-        "Run " + electedSuccessorId + " (lowest active run ID) is the only successor allowed to proceed. " +
-        "This run will not restore state, start services, or write a snapshot.";
-    } else if (staleConflicts.length) {
-      const staleIds = staleConflicts.map((run) => "#" + run.run_number + " (" + run.id + ")").join(", ");
-      message = "Potential stale/hung runner run(s): " + staleIds + ". They remain blocking; no automatic " +
-        "cancellation or takeover will occur. Verify the corresponding Tailscale device, SSH endpoint, " +
-        "container and writer processes are inactive. Only then manually resolve the stale GitHub run " +
-        "and dispatch again.";
-    } else {
-      message = "Not starting runner " + runnerId + "; conflicting active workflow run(s): " + ids + ". " +
-        (overlapEnabled
-          ? "Manual/independent dispatches are rejected while overlap mode is enabled; wait for the active " +
-            "session to finish, then dispatch again."
-          : "This runner is serialized; a normal manual dispatch should remain queued behind the active run.") +
-        " This run will not restore state, start services, or write a snapshot.";
-    }
-    if (core && typeof core.warning === "function") core.warning(message);
-    await recordNoOp(core, "RUNNER SESSION NOT STARTED", message);
+    warn(core, "Not starting runner " + runnerId + "; conflicting active workflow run(s): " +
+      ids + ". This dispatch exits without restoring state, starting services, or writing a snapshot.");
   } else if (allowedParent && core && typeof core.notice === "function") {
     core.notice("Allowed overlap with declared predecessor run " + predecessor +
       "; no other active session for this runner was found.");
-  } else if (reason === "deterministic_duplicate_successor_winner" &&
-             core && typeof core.notice === "function") {
-    core.notice("This run won deterministic successor election (lowest active run ID " +
-      electedSuccessorId + ").");
   }
-
-  return {
-    allowed,
-    reason,
-    activeRunIds: active.map((run) => String(run.id)),
-    electedSuccessorRunId: electedSuccessorId,
-    staleRunIds: staleConflicts.map((run) => String(run.id)),
-  };
+  return { allowed, reason, activeRunIds: active.map((run) => String(run.id)) };
 }
 
 function findPredecessorArtifact(artifacts, runnerId, runId) {
@@ -210,10 +149,9 @@ async function waitForPredecessor({
       output(core, "reason", "predecessor_cancelled");
       output(core, "gate_opened_at", gateOpenedAt);
       output(core, "predecessor_session_ended_at", "");
-      const message = "Predecessor " + predecessor +
-        " was manually cancelled. This successor exits without restore, services, or snapshot; " +
-        "the owner must restart the chain with a manual arch-remote.yml dispatch.";
-      await recordNoOp(core, "RUNNER HANDOFF CANCELLED", message);
+      if (core && typeof core.notice === "function") {
+        core.notice("Predecessor " + predecessor + " was manually cancelled. Exiting cleanly without restore, services, or snapshot.");
+      }
       return { proceed: false, reason: "predecessor_cancelled", gateOpenedAt, predecessorSessionEndedAt: "" };
     }
 
