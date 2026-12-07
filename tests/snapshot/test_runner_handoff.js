@@ -239,9 +239,37 @@ async function testDispatchIdempotency() {
   assert.equal(disabled.reason, "continue_runner_disabled");
   assert.equal(posts, 1);
 }
+async function testCompletedSuccessorDoesNotBlockDispatch() {
+  const marker = "Pizzabi handoff from 123";
+  let posts = 0;
+  const fetchWithCompletedRun = async (_url, options = {}) => {
+    if (options.method === "POST") {
+      posts += 1;
+      return { ok: true, status: 204 };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        workflow_runs: [
+          { id: 456, status: "completed", display_title: marker },
+          { id: 450, status: "completed", display_title: "Pizzabi handoff from 999" },
+        ],
+      }),
+    };
+  };
+  const result = await dispatchNextRunner({
+    fetchImpl: fetchWithCompletedRun, token: "test", owner: "owner", repo: "repo",
+    branch: "Singh", parentRunId: "123", continueRunner: true,
+  });
+  assert.equal(result.dispatched, true);
+  assert.equal(posts, 1);
+}
+
 (async () => {
   await testGateOutcomes();
   await testConcurrencyGuard();
   await testDispatchIdempotency();
+  await testCompletedSuccessorDoesNotBlockDispatch();
   console.log("Runner handoff unit tests passed.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

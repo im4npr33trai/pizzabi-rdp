@@ -30,8 +30,11 @@ async function dispatchNextRunner({
   if (!listed.ok) throw new Error("Could not check for an existing successor (HTTP " + listed.status + ").");
   const payload = await listed.json();
   const runs = Array.isArray(payload.workflow_runs) ? payload.workflow_runs : [];
+  // Only a live successor is a duplicate. A completed historical run must
+  // not block a later, deliberately restarted chain.
   const existing = runs.find((run) =>
-    run.display_title === marker || run.run_name === marker
+    run && run.status !== "completed" &&
+    (run.display_title === marker || run.run_name === marker)
   );
   if (existing) {
     return { dispatched: false, reason: "successor_already_exists",
