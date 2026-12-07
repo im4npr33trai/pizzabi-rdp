@@ -28,6 +28,28 @@ async function testGateOutcomes() {
   assert.equal(output.artifact_id, "777");
   assert.equal(output.predecessor_session_ended_at, "2026-12-07T10:00:00Z");
 
+  const completedSuccess = await waitForPredecessor({
+    github: githubFor({
+      id: 123, status: "completed", conclusion: "success",
+      path: ".github/workflows/arch-remote.yml", head_branch: "Singh",
+    }, [artifact]),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 1500, sleep: async () => {},
+  });
+  assert.equal(completedSuccess.proceed, true);
+  assert.equal(completedSuccess.reason, "predecessor_snapshot_uploaded");
+
+  const successfulWithoutArtifact = await waitForPredecessor({
+    github: githubFor({
+      id: 123, status: "completed", conclusion: "success",
+      path: ".github/workflows/arch-remote.yml", head_branch: "Singh",
+    }),
+    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 1750, sleep: async () => {},
+  });
+  assert.equal(successfulWithoutArtifact.proceed, true);
+  assert.equal(successfulWithoutArtifact.reason, "predecessor_completed_without_snapshot_fallback");
+
   const failed = await waitForPredecessor({
     github: githubFor({ id: 123, status: "completed", conclusion: "failure", path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
@@ -93,31 +115,48 @@ async function testConcurrencyGuard() {
 async function testDispatchIdempotency() {
   const marker = "Pizzabi handoff from 123";
   let posts = 0;
-  const existingFetch = async (_url, options = {}) => options.method === "POST"
-    ? (posts++, { ok: true, status: 204 })
-    : { ok: true, status: 200, json: async () => ({ workflow_runs: [{ id: 456, display_title: marker }] }) };
-  const duplicate = await dispatchNextRunner({
-    fetchImpl: existingFetch, token: "test", owner: "owner", repo: "repo",
-    branch: "Singh", parentRunId: "123", continueRunner: true,
-  });
-  assert.equal(duplicate.reason, "successor_already_exists");
-  assert.equal(posts, 0);
-
+  let successorVisible = false;
   const createFetch = async (_url, options = {}) => {
     if (options.method === "POST") {
       posts += 1;
       const input = JSON.parse(options.body).inputs;
       assert.equal(input.predecessor_run_id, "123");
       assert.equal(input.continue_runner, "true");
+      successorVisible = true;
       return { ok: true, status: 204 };
     }
-    return { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        workflow_runs: successorVisible
+          ? [{ id: 456, display_title: marker }]
+          : [],
+      }),
+    };
   };
-  const created = await dispatchNextRunner({
+
+  const first = await dispatchNextRunner({
     fetchImpl: createFetch, token: "test", owner: "owner", repo: "repo",
     branch: "Singh", parentRunId: "123", continueRunner: true,
   });
-  assert.equal(created.dispatched, true);
+  assert.equal(first.dispatched, true);
+  assert.equal(posts, 1);
+
+  const second = await dispatchNextRunner({
+    fetchImpl: createFetch, token: "test", owner: "owner", repo: "repo",
+    branch: "Singh", parentRunId: "123", continueRunner: true,
+  });
+  assert.equal(second.dispatched, false);
+  assert.equal(second.reason, "successor_already_exists");
+  assert.equal(posts, 1);
+
+  const disabled = await dispatchNextRunner({
+    fetchImpl: createFetch, token: "test", owner: "owner", repo: "repo",
+    branch: "Singh", parentRunId: "123", continueRunner: false,
+  });
+  assert.equal(disabled.dispatched, false);
+  assert.equal(disabled.reason, "continue_runner_disabled");
   assert.equal(posts, 1);
 }
 (async () => {
