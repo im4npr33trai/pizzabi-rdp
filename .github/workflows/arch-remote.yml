@@ -924,6 +924,11 @@ jobs:
 
             if bash "$GITHUB_WORKSPACE/.github/scripts/restore-snapshot.sh"               "$RESTORE_DIR" "$RUNNER_TEMP" "$SOURCE_RUN_ID" "$ARTIFACT_NAME"               "$SUMMARY_FILE" "$VERIFIED_FILE" "${SKIP_DRIVE_ARGS[@]}" 2>&1 | tee "$LOG_FILE"; then
               RESTORE_SUCCEEDED=true
+              # Keep the exact verified artifact extraction available until carry-forward
+              # finishes. Move it within RUNNER_TEMP; never copy it into a live mount.
+              python3 "$GITHUB_WORKSPACE/.github/scripts/preserve_restore_source.py" \
+                --source "$RESTORE_DIR" \
+                --temp-root "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
               cp "$SUMMARY_FILE" "$RUNNER_TEMP/artifact-restore-summary.txt"
               cp "$VERIFIED_FILE" "$RUNNER_TEMP/artifact-restore-verified.txt"
               echo "restore_succeeded=true" >> "$GITHUB_OUTPUT"
@@ -1645,7 +1650,7 @@ jobs:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           CARRY_FORWARD_MAX_GENERATION: ${{ vars.CARRY_FORWARD_MAX_GENERATION || '3' }}
           CARRY_FORWARD_BUDGET_SECONDS: ${{ vars.CARRY_FORWARD_BUDGET_SECONDS || '120' }}
-          ARTIFACT_RESTORE_DIR: ${{ runner.temp }}/workspace-restore/${{ steps.previous.outputs.artifact_name }}
+          ARTIFACT_RESTORE_DIR: ${{ steps.restore.outputs.restore_source_dir || '/nonexistent' }}
           DRIVE_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/drive-restore-summary.txt
           DRIVE_RESTORE_VERIFIED_FILE: ${{ runner.temp }}/drive-restore-verified.txt
           ARTIFACT_RESTORE_SUMMARY_FILE: ${{ runner.temp }}/artifact-restore-summary.txt
