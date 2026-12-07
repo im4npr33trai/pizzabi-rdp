@@ -31,7 +31,8 @@ async function guardRunnerSession({ github, context, core, runnerId, predecessor
   const priorSuccessor = predecessor && runs.find((run) =>
     String(run.id) !== String(context.runId) &&
     isRunnerWorkflow(run) &&
-    run.display_title === "Pizzabi handoff from " + predecessor
+    run.display_title === "Pizzabi handoff from " + predecessor ||
+    run.run_name === "Pizzabi handoff from " + predecessor
   );
   const active = runs.filter((run) =>
     String(run.id) !== String(context.runId) &&
