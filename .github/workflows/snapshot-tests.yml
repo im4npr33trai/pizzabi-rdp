@@ -24,10 +24,15 @@ jobs:
   snapshot-tests:
     name: Snapshot helper tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Prepare Docker for bind-mount integration test
+        run: |
+          docker info >/dev/null
+          docker pull ubuntu:24.04
 
       - name: Check shell syntax
         shell: bash

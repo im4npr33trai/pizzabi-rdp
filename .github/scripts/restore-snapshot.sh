@@ -245,10 +245,9 @@ for name in "${CANDIDATES[@]}"; do
 
   stage="$(mktemp -d "$TARGET_ROOT/.restore-$name.XXXXXX")"
   payload="$stage/payload"
-  backup="$TARGET_ROOT/.backup-$name-$"
   preserve_top_level=""
   if [ "$name" = "hermes-data" ]; then
-    # Never extract this installer-owned checkout, including from legacy archives.
+    # The archived installer checkout is not restored; keep the prepared checkout in place.
     preserve_top_level="hermes-agent"
   fi
   mkdir -p "$payload"
@@ -259,51 +258,25 @@ for name in "${CANDIDATES[@]}"; do
   fi
 
   target="$TARGET_ROOT/$target_name"
-  had_old=false
-  preserved_old_entry=false
-  if [ -e "$target" ] || [ -L "$target" ]; then
-    rm -rf "$backup"
-    if ! mv "$target" "$backup"; then
-      rm -rf "$stage"
-      echo "::warning::SKIP $name: could not preserve existing target."
-      SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
-    fi
-    had_old=true
-  fi
-
-  # Preserve the checkout installed during prepare while replacing all other state.
-  if [ "$name" = "hermes-data" ] && [ "$had_old" = true ] &&
-     { [ -e "$backup/hermes-agent" ] || [ -L "$backup/hermes-agent" ]; }; then
-    if ! mv "$backup/hermes-agent" "$payload/hermes-agent"; then
-      mv "$backup" "$target" || echo "::error::Rollback failed for $name; backup remains at $backup."
-      rm -rf "$stage"
-      echo "::warning::SKIP $name: could not preserve the prepared Hermes checkout."
-      SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
-    fi
-    preserved_old_entry=true
-  fi
-
-  if mv "$payload" "$target"; then
-    if [ "$had_old" = true ]; then
-      rm -rf "$backup" || echo "::warning::Could not remove old backup for $name."
-    fi
+  promotion_status=0
+  if python3 "$(dirname "${BASH_SOURCE[0]}")/replace_directory_contents.py" \
+       --target "$target" \
+       --payload "$payload" \
+       --rollback-parent "$TARGET_ROOT" \
+       --preserve-top-level "$preserve_top_level"; then
     rm -rf "$stage"
     RESTORED=$((RESTORED+1))
     RESTORED_ARCHIVES+=("$name")
-    echo "Restored $name (archived Hermes checkout skipped; prepared checkout preserved where present)."
+    echo "Restored $name in place; mounted directory inode was preserved."
   else
-    if [ "$preserved_old_entry" = true ] &&
-       { [ -e "$payload/hermes-agent" ] || [ -L "$payload/hermes-agent" ]; } &&
-       [ ! -e "$backup/hermes-agent" ] && [ ! -L "$backup/hermes-agent" ]; then
-      mv "$payload/hermes-agent" "$backup/hermes-agent" ||
-        echo "::error::Could not return preserved Hermes checkout to rollback copy $backup."
-    fi
-    if [ "$had_old" = true ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
-      mv "$backup" "$target" || echo "::error::Rollback failed for $name; backup remains at $backup."
+    promotion_status=$?
+    if [ "$promotion_status" -eq 2 ]; then
+      echo "::error::CRITICAL: $name restore rollback failed. Previous contents remain in the external rollback directory; refusing to continue."
+      exit 2
     fi
     rm -rf "$stage"
-    echo "::warning::SKIP $name: replacement failed; previous state preserved where possible."
-    SKIPPED=$((SKIPPED+1))
+    echo "::warning::SKIP $name: in-place promotion failed; previous contents were rolled back."
+    SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name")
   fi
 done
 

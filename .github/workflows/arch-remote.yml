@@ -999,9 +999,31 @@ jobs:
           echo "Legacy session migration bundle processed."
 
 
+      - name: Verify Restored Bind Mount Visibility
+        id: mount_check_after_restore
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
+            "$RUNNER_TEMP/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
+            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
+            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
+            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
+            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
+            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
+            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
       - name: Restore Ownership and Start Session Services
         id: services
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         env:
           PREDECESSOR_SESSION_ENDED_AT: ${{ steps.handoff_gate.outputs.predecessor_session_ended_at }}
         run: |
@@ -1383,7 +1405,7 @@ jobs:
           echo "The 5h40 runner lifetime completed. Starting cleanup and snapshot."
 
       - name: Flush Herdr Sessions Before Snapshot
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always()) }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
 
@@ -1412,7 +1434,7 @@ jobs:
           echo "Remote filesystem sync completed before snapshot."
 
       - name: Stop Remote Agent and Proxy Processes
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always()) }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
           if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
@@ -1486,7 +1508,7 @@ jobs:
           CONTAINER_SHUTDOWN
 
       - name: Quiesce Remote Writers Before Snapshot
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always()) }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
           if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null || true)" != "true" ]; then
@@ -1505,7 +1527,7 @@ jobs:
 
       - name: Cleanup Generated Workspace and Cargo Build Caches
         id: cleanup
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always()) }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
         run: |
           set -euo pipefail
 
@@ -1640,12 +1662,34 @@ jobs:
 
           echo "Cleanup finished. Project sources and installed tools are retained."
 
+      - name: Verify Bind Mount Visibility Before Snapshot
+        id: mount_check_before_snapshot
+        if: ${{ always() && steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" linux-remote \
+            "$RUNNER_TEMP/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
+            "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
+            "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/remote-claude-data=/claude-data" \
+            "$RUNNER_TEMP/remote-claude-json=/claude-json" \
+            "$RUNNER_TEMP/remote-codex-data=/home/remote/.codex" \
+            "$RUNNER_TEMP/remote-shell-state=/shell-state" \
+            "$RUNNER_TEMP/remote-herdr-config=/herdr-config" \
+            "$RUNNER_TEMP/remote-herdr-worktrees=/home/remote/.herdr/worktrees" \
+            "$RUNNER_TEMP/remote-cargo-home=/cargo-home" \
+            "$RUNNER_TEMP/remote-hermes-data=/home/remote/.hermes"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
       - name: Create Workspace Snapshot
         id: snapshot
         timeout-minutes: 15
         # Do not write a blank/new snapshot when a selected artifact failed to
         # download or restore. Preserve the last good artifact instead.
-        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')) }}
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && steps.mount_check_before_snapshot.outcome == 'success' && (always() && steps.cleanup.outcome != 'cancelled' && steps.previous.outcome != 'failure' && steps.drive_restore.outcome != 'failure' && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success')) }}
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           CARRY_FORWARD_MAX_GENERATION: ${{ vars.CARRY_FORWARD_MAX_GENERATION || '3' }}
