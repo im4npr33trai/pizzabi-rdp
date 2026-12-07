@@ -1049,6 +1049,8 @@ jobs:
             chmod 700 "$HOME/.hermes"
             [ ! -f "$HOME/.hermes/.env" ] || chmod 600 "$HOME/.hermes/.env"
             [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
+            # The component restore replaces the previous logs directory too.
+            mkdir -p "$HOME/.hermes/logs"
 
             # External-identity gateway startup must be after persisted state restore.
             if [ -s "$HOME/.hermes/config.yaml" ]; then
@@ -1606,17 +1608,27 @@ jobs:
               "$RUNNER_TEMP/remote-hermes-data" || true
           fi
 
-          echo "Hermes layout inventory before snapshot (sizes only; no credential contents are printed):"
-          du -sh "$RUNNER_TEMP/remote-hermes-data" \
-            "$RUNNER_TEMP/remote-hermes-data/hermes-agent" 2>/dev/null || true
-          for entry in "$RUNNER_TEMP/remote-hermes-data"/* "$RUNNER_TEMP/remote-hermes-data"/.[!.]*; do
+          HERMES_ROOT="$RUNNER_TEMP/remote-hermes-data"
+          HERMES_AGENT="$HERMES_ROOT/hermes-agent"
+          echo "Hermes layout inventory before snapshot (names, sizes and metadata only; no file contents or credentials):"
+          du -sh "$HERMES_ROOT" "$HERMES_AGENT" 2>/dev/null || true
+
+          echo "Persisted Hermes root entries outside the installer checkout:"
+          for entry in "$HERMES_ROOT"/* "$HERMES_ROOT"/.[!.]*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
             [ "$(basename "$entry")" = "hermes-agent" ] && continue
             du -sh "$entry" 2>/dev/null || true
           done
-          if [ -d "$RUNNER_TEMP/remote-hermes-data/hermes-agent/.git" ]; then
-            echo "Hermes source checkout detected at ~/.hermes/hermes-agent."
-            git -C "$RUNNER_TEMP/remote-hermes-data/hermes-agent" remote get-url origin 2>/dev/null || true
+
+          if [ -d "$HERMES_AGENT/.git" ]; then
+            echo "Hermes installer checkout top-level entries:"
+            find "$HERMES_AGENT" -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort
+            echo "Hermes installer checkout revision: $(git -C "$HERMES_AGENT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+            echo "Hermes installer checkout worktree status entries: $(git -C "$HERMES_AGENT" status --porcelain --untracked-files=all 2>/dev/null | wc -l | tr -d ' ')"
+            for entry in .git .venv venv env node_modules __pycache__ .pytest_cache .mypy_cache .ruff_cache .cache; do
+              [ -e "$HERMES_AGENT/$entry" ] || [ -L "$HERMES_AGENT/$entry" ] || continue
+              du -sh "$HERMES_AGENT/$entry" 2>/dev/null || true
+            done
           else
             echo "::warning::Expected Hermes source checkout was not detected; inspect Hermes layout inventory."
           fi
