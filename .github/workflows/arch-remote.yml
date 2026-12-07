@@ -22,7 +22,7 @@ permissions:
 # With overlap disabled, preserve the last-known-good global queue.
 # Only explicit overlap opt-in gives declared successors predecessor-scoped groups.
 concurrency:
-  group: ${{ vars.RUNNER_ENABLE_OVERLAP == 'true' && format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') || 'ubuntu-remote-session' }}
+  group: ${{ ((startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true') && format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') || 'ubuntu-remote-session' }}
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +30,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      RUNNER_ENABLE_OVERLAP: ${{ vars.RUNNER_ENABLE_OVERLAP || 'false' }}
+      # Repository feature variables are honored on canary/* branches. Production
+      # remains on the known-good path until its separate owner-controlled gate is enabled.
+      RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
+      RUNNER_ENABLE_EARLY_HANDOFF: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_EARLY_HANDOFF == 'true' || 'false' }}
+      RUNNER_ENABLE_HERMES_EXCLUSION: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_HERMES_EXCLUSION == 'true' || 'false' }}
       RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
 
     steps:
@@ -1384,7 +1388,9 @@ jobs:
 
               NOW_EPOCH="$(date +%s)"
               REMAINING=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
-              if [[ "$CONTINUE_RUNNER" == "true" ]] &&
+              if [[ "$CONTINUE_RUNNER" == "true" &&
+                    "$RUNNER_ENABLE_EARLY_HANDOFF" == "true" &&
+                    "$RUNNER_ENABLE_OVERLAP" == "true" ]] &&
                  (( REMAINING <= HANDOFF_LEAD_SECONDS )) &&
                  [[ "$HANDOFF_DISPATCHED" != "true" ]]; then
                 echo "[$(date -Is)] Early successor dispatch: remaining=${REMAINING}s lead=${HANDOFF_LEAD_SECONDS}s predecessor=${GITHUB_RUN_ID}."
@@ -1751,7 +1757,8 @@ jobs:
             if [ "${1:-}" = "--build-excludes" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
               shift
-            elif [ "$name" = "hermes-data" ]; then
+            elif [ "$name" = "hermes-data" ] &&
+                 [ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
             if [ "$name" = "opencode-data" ]; then stage_attempts=5; fi
@@ -2055,6 +2062,27 @@ jobs:
         run: |
           docker rm -f linux-remote 2>/dev/null || true
           echo "Ubuntu container removed."
+
+      - name: Start Next Remote Runner Session (serialized fallback)
+        if: ${{ !cancelled() && inputs.continue_runner && steps.maintain.outcome == 'success' && steps.maintain.outputs.rotation_due == 'true' && steps.cleanup.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.artifact_upload.outcome == 'success' && (vars.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || vars.RUNNER_ENABLE_OVERLAP != 'true') }}
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const branch = context.ref.startsWith("refs/heads/")
+              ? context.ref.slice("refs/heads/".length)
+              : context.ref;
+            await github.rest.actions.createWorkflowDispatch({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "arch-remote.yml",
+              ref: branch,
+              inputs: { continue_runner: "true" },
+            });
+            core.notice(
+              "The 5h40 runner snapshot was uploaded; the next serialized runner session was queued on " +
+              branch + "."
+            );
 
       - name: Backup Workspace Snapshot to Google Drive
         id: drive_backup

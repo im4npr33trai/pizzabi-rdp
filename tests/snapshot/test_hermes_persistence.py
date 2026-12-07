@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import io
 import json
 import subprocess
@@ -160,6 +161,7 @@ class HermesPersistenceTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(RESTORE), str(source), str(target), "42", "artifact-42",
              str(self.root / "summary"), str(self.root / "verified")],
+            env={**os.environ, "RUNNER_ENABLE_HERMES_EXCLUSION": "true"},
             text=True, capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -175,6 +177,7 @@ class HermesPersistenceTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(RESTORE), str(source), str(target), "43", "artifact-43",
              str(self.root / "old-summary"), str(self.root / "old-verified")],
+            env={**os.environ, "RUNNER_ENABLE_HERMES_EXCLUSION": "true"},
             text=True, capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -182,6 +185,22 @@ class HermesPersistenceTests(unittest.TestCase):
         self.assertTrue((hermes / "config.yaml").exists())
         self.assertTrue((hermes / "sessions/session.json").exists())
         self.assertFalse((hermes / "hermes-agent").exists())
+
+    def test_legacy_archive_restores_checkout_when_exclusion_is_disabled(self):
+        source = legacy_snapshot(self.root / "legacy-default-off", "47")
+        target = self.root / "legacy-default-off-target"
+        env = dict(os.environ)
+        env.pop("RUNNER_ENABLE_HERMES_EXCLUSION", None)
+        result = subprocess.run(
+            ["bash", str(RESTORE), str(source), str(target), "47", "legacy-artifact-47",
+             str(self.root / "legacy-default-summary"), str(self.root / "legacy-default-verified")],
+            env=env, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        restored = target / "remote-hermes-data"
+        self.assertTrue((restored / "config.yaml").is_file())
+        self.assertTrue((restored / "memories/README.md").is_file())
+        self.assertEqual((restored / "hermes-agent/old.py").read_bytes(), b"legacy-checkout")
 
     def test_legacy_snapshot_and_carried_forward_archive_skip_hermes_agent(self):
         source = legacy_snapshot(self.root / "legacy-source", "45")
@@ -225,6 +244,7 @@ class HermesPersistenceTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(RESTORE), str(current), str(target), "46", "artifact-46",
              str(self.root / "carried-summary"), str(self.root / "carried-verified")],
+            env={**os.environ, "RUNNER_ENABLE_HERMES_EXCLUSION": "true"},
             text=True, capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -285,7 +305,8 @@ class HermesPersistenceTests(unittest.TestCase):
         result = subprocess.run(
             ["bash", str(RESTORE), str(source), str(target), "44", "artifact-44",
              str(self.root / "rollback-summary"), str(self.root / "rollback-verified")],
-            env={"PATH": str(wrapper) + ":/usr/bin:/bin"},
+            env={**os.environ, "PATH": str(wrapper) + ":/usr/bin:/bin",
+                 "RUNNER_ENABLE_HERMES_EXCLUSION": "true"},
             text=True, capture_output=True, check=False,
         )
         # All existing state must be rolled back; restore correctly reports

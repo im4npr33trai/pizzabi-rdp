@@ -246,8 +246,9 @@ for name in "${CANDIDATES[@]}"; do
   stage="$(mktemp -d "$TARGET_ROOT/.restore-$name.XXXXXX")"
   payload="$stage/payload"
   preserve_top_level=""
-  if [ "$name" = "hermes-data" ]; then
-    # The archived installer checkout is not restored; keep the prepared checkout in place.
+  if [ "$name" = "hermes-data" ] &&
+     [ "${RUNNER_ENABLE_HERMES_EXCLUSION:-false}" = "true" ]; then
+    # Only explicit opt-in skips the archived checkout and preserves the prepared one.
     preserve_top_level="hermes-agent"
   fi
   mkdir -p "$payload"
