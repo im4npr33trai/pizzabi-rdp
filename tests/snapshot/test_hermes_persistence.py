@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / ".github/scripts"
 RESTORE = SCRIPTS / "restore-snapshot.sh"
+CARRY = SCRIPTS / "carry_forward.py"
+BUILD_MANIFEST = SCRIPTS / "build_manifest.py"
 EXCLUSIONS = SCRIPTS / "snapshot-exclusions.txt"
 AUDIT = SCRIPTS / "audit_archive.py"
 
@@ -149,6 +151,73 @@ class HermesPersistenceTests(unittest.TestCase):
         self.assertTrue((hermes / "config.yaml").exists())
         self.assertTrue((hermes / "sessions/session.json").exists())
         self.assertFalse((hermes / "hermes-agent").exists())
+
+    def test_legacy_snapshot_and_carried_forward_archive_skip_hermes_agent(self):
+        source = legacy_snapshot(self.root / "legacy-source", "45")
+        summary = self.root / "legacy-summary.txt"
+        verified = self.root / "legacy-verified.txt"
+        summary.write_text("run_id=45\\nrestored=1\\nskipped=0\\n", encoding="utf-8")
+        verified.write_text("hermes-data\\n", encoding="utf-8")
+
+        current = self.root / "carried-current"
+        current.mkdir()
+        success_file = current / "successful.txt"
+        failed_file = current / "failed.txt"
+        metadata_file = current / "carried-forward.json"
+        success_file.write_text("", encoding="utf-8")
+        failed_file.write_text("hermes-data (time budget)\\n", encoding="utf-8")
+
+        carry = subprocess.run(
+            ["python3", str(CARRY), "--snapshot-dir", str(current),
+             "--successful-file", str(success_file), "--failed-file", str(failed_file),
+             "--carried-forward-file", str(metadata_file), "--restore-script", str(RESTORE),
+             "--artifact-dir", str(source), "--artifact-summary", str(summary),
+             "--artifact-verified", str(verified), "--max-generation", "3"],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(carry.returncode, 0, carry.stdout + carry.stderr)
+        self.assertEqual(success_file.read_text().splitlines(), ["hermes-data"])
+        self.assertTrue((current / "hermes-data.tar.gz").exists())
+
+        # Build a new-format manifest for the carried archive just as the runner
+        # does after carry-forward, retaining the manifest schema unchanged.
+        subprocess.run(
+            ["python3", str(BUILD_MANIFEST), "--dir", str(current),
+             "--runner-id", "runner", "--run-id", "46", "--run-number", "46",
+             "--run-attempt", "1", "--artifact-name", "artifact-46", "--sha", "deadbeef",
+             "--ref", "refs/heads/Singh", "--ok", "hermes-data",
+             "--failed", *failed_file.read_text().splitlines(),
+             "--carried-forward-file", str(metadata_file)],
+            check=True, text=True, capture_output=True,
+        )
+        target = self.root / "carried-target"
+        result = subprocess.run(
+            ["bash", str(RESTORE), str(current), str(target), "46", "artifact-46",
+             str(self.root / "carried-summary"), str(self.root / "carried-verified")],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        restored = target / "remote-hermes-data"
+        self.assertTrue((restored / "config.yaml").exists())
+        self.assertTrue((restored / "memories/README.md").exists())
+        self.assertFalse((restored / "hermes-agent").exists())
+
+    def test_workspace_does_not_inherit_hermes_component_exclusion(self):
+        source = self.root / "workspace"
+        (source / "hermes-agent").mkdir(parents=True)
+        (source / "nested" / "hermes-agent").mkdir(parents=True)
+        (source / "hermes-agent" / "keep.py").write_text("workspace-root", encoding="utf-8")
+        (source / "nested" / "hermes-agent" / "keep.py").write_text("workspace-nested", encoding="utf-8")
+        args = subprocess.run(
+            ["python3", str(AUDIT), "--exclusions", str(EXCLUSIONS),
+             "--component", "workspace", "--print-rsync-args"],
+            text=True, capture_output=True, check=True,
+        ).stdout.splitlines()
+        staged = self.root / "workspace-staged"
+        staged.mkdir()
+        subprocess.run(["rsync", "-a", *args, str(source) + "/", str(staged) + "/"], check=True)
+        self.assertTrue((staged / "hermes-agent/keep.py").exists())
+        self.assertTrue((staged / "nested/hermes-agent/keep.py").exists())
 
     def test_replacement_failure_rolls_back_state_and_prepared_checkout(self):
         source = snapshot(self.root / "rollback-snapshot", "44")
