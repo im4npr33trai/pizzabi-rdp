@@ -34,7 +34,7 @@ async function guardRunnerSession({
 }) {
   if (!runnerId) throw new Error("Runner concurrency guard requires runner_id.");
   const predecessor = String(predecessorRunId || "");
-  if (predecessor && !/^\\d+$/.test(predecessor)) {
+  if (predecessor && !/^\d+$/.test(predecessor)) {
     throw new Error("predecessor_run_id must be numeric.");
   }
   if (!Number.isFinite(staleAfterSeconds) ||
