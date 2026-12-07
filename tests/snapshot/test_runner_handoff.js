@@ -69,13 +69,30 @@ async function testGateOutcomes() {
   assert.equal(output.proceed, "false");
 
   let clock = 0;
-  await assert.rejects(waitForPredecessor({
+  let noOpSummary = "";
+  const timeoutCore = {
+    setOutput: (k,v) => { output[k] = v; },
+    warning() {},
+    notice(message) { noOpSummary += message; },
+    summary: {
+      addHeading(value) { noOpSummary += value + "\\n"; return this; },
+      addRaw(value) { noOpSummary += value; return this; },
+      addEOL() { return this; },
+      async write() {},
+    },
+  };
+  const timedOut = await waitForPredecessor({
     github: githubFor({ id: 123, status: "in_progress", conclusion: null, path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
-    context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+    context, core: timeoutCore, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 2, pollSeconds: 1,
     now: () => clock, sleep: async (ms) => { clock += ms; },
-  }), /hard cap/);
+  });
+  assert.equal(timedOut.proceed, false);
+  assert.equal(timedOut.reason, "predecessor_wait_timeout");
   assert.equal(output.proceed, "false");
+  assert.match(noOpSummary, /HANDOFF NOT STARTED/);
+  assert.match(noOpSummary, /No restore, session services, or snapshot ran/);
+  assert.match(noOpSummary, /manual arch-remote\\.yml dispatch/);
 }
 async function testConcurrencyGuard() {
   let output = {};

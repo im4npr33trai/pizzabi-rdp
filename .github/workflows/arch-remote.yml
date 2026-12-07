@@ -677,7 +677,7 @@ jobs:
         env:
           RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
           PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
-          HANDOFF_GATE_TIMEOUT_SECONDS: ${{ vars.RUNNER_HANDOFF_GATE_TIMEOUT_SECONDS || '900' }}
+          HANDOFF_GATE_TIMEOUT_SECONDS: ${{ vars.RUNNER_HANDOFF_GATE_TIMEOUT_SECONDS || '1800' }}
         with:
           github-token: ${{ github.token }}
           script: |
@@ -688,7 +688,7 @@ jobs:
               github, context, core,
               runnerId: process.env.RUNNER_ID,
               predecessorRunId: process.env.PREDECESSOR_RUN_ID,
-              waitCapSeconds: Number(process.env.HANDOFF_GATE_TIMEOUT_SECONDS || 900),
+              waitCapSeconds: Number(process.env.HANDOFF_GATE_TIMEOUT_SECONDS || 1800),
             });
 
       - name: Restore Google Drive Snapshot

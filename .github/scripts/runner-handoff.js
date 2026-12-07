@@ -17,6 +17,17 @@ function branchFromRef(ref) {
   return String(ref || "").replace(/^refs\/heads\//, "");
 }
 
+async function recordNoOp(core, heading, message) {
+  if (core && core.summary) {
+    const summary = core.summary;
+    if (typeof summary.addHeading === "function") summary.addHeading(heading, 2);
+    if (typeof summary.addRaw === "function") summary.addRaw(message);
+    if (typeof summary.addEOL === "function") summary.addEOL();
+    if (typeof summary.write === "function") await summary.write();
+  }
+  if (core && typeof core.notice === "function") core.notice(message);
+}
+
 async function guardRunnerSession({ github, context, core, runnerId, predecessorRunId = "" }) {
   if (!runnerId) throw new Error("Runner concurrency guard requires runner_id.");
   const predecessor = String(predecessorRunId || "");
@@ -92,7 +103,7 @@ async function previousSessionEnd(github, owner, repo, runId, core) {
 
 async function waitForPredecessor({
   github, context, core, runnerId, predecessorRunId = "",
-  waitCapSeconds = 900, pollSeconds = 15,
+  waitCapSeconds = 1800, pollSeconds = 15,
   now = () => Date.now(),
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) {
@@ -197,9 +208,19 @@ async function waitForPredecessor({
       output(core, "proceed", false);
       output(core, "reason", "predecessor_wait_timeout");
       output(core, "gate_opened_at", new Date(current).toISOString());
-      warn(core, "Handoff gate timed out after " + elapsed + "s while predecessor " +
-        predecessor + " remained " + run.status + ". Failing safely; no restore or snapshot will run.");
-      throw new Error("Predecessor handoff gate exceeded its " + waitCapSeconds + "s hard cap.");
+      const message = "HANDOFF NOT STARTED: predecessor " + predecessor +
+        " remained " + run.status + " after " + elapsed + "s (gate cap " +
+        waitCapSeconds + "s). No restore, session services, or snapshot ran. " +
+        "After confirming the predecessor is no longer active and its state is safe, " +
+        "restart the chain with a manual arch-remote.yml dispatch.";
+      warn(core, message);
+      await recordNoOp(core, "RUNNER HANDOFF NOT STARTED", message);
+      return {
+        proceed: false,
+        reason: "predecessor_wait_timeout",
+        gateOpenedAt: new Date(current).toISOString(),
+        predecessorSessionEndedAt: "",
+      };
     }
 
     if (current - lastLogAt >= 60000) {
