@@ -19,7 +19,7 @@ async function testGateOutcomes() {
   let output = {};
   const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {}, info() {} };
   const success = await waitForPredecessor({
-    github: githubFor({ id: 123, status: "in_progress", conclusion: null }, [artifact]),
+    github: githubFor({ id: 123, status: "in_progress", conclusion: null, path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }, [artifact]),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 1000, sleep: async () => {},
   });
@@ -29,7 +29,7 @@ async function testGateOutcomes() {
   assert.equal(output.predecessor_session_ended_at, "2026-12-07T10:00:00Z");
 
   const failed = await waitForPredecessor({
-    github: githubFor({ id: 123, status: "completed", conclusion: "failure" }),
+    github: githubFor({ id: 123, status: "completed", conclusion: "failure", path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 2000, sleep: async () => {},
   });
@@ -38,7 +38,7 @@ async function testGateOutcomes() {
 
   output = {};
   const cancelled = await waitForPredecessor({
-    github: githubFor({ id: 123, status: "completed", conclusion: "cancelled" }, [artifact]),
+    github: githubFor({ id: 123, status: "completed", conclusion: "cancelled", path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }, [artifact]),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 3000, sleep: async () => {},
   });
@@ -48,7 +48,7 @@ async function testGateOutcomes() {
 
   let clock = 0;
   await assert.rejects(waitForPredecessor({
-    github: githubFor({ id: 123, status: "in_progress", conclusion: null }),
+    github: githubFor({ id: 123, status: "in_progress", conclusion: null, path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 2, pollSeconds: 1,
     now: () => clock, sleep: async (ms) => { clock += ms; },
@@ -64,6 +64,17 @@ async function testConcurrencyGuard() {
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(101)] } });
   const manual = await guardRunnerSession({ github: api, context, core, runnerId: "pizzabi-remote-01" });
   assert.equal(manual.allowed, false);
+  api.rest.actions.listWorkflowRuns = async () => ({
+    data: { workflow_runs: [{
+      id: 102, status: "completed", path: ".github/workflows/arch-remote.yml",
+      display_title: "Pizzabi handoff from 123",
+    }] },
+  });
+  const duplicate = await guardRunnerSession({
+    github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
+  });
+  assert.equal(duplicate.allowed, false);
+  assert.equal(duplicate.reason, "successor_already_registered");
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(123)] } });
   const child = await guardRunnerSession({
     github: api, context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",

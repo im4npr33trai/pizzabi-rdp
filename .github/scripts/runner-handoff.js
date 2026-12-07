@@ -28,21 +28,31 @@ async function guardRunnerSession({ github, context, core, runnerId, predecessor
     per_page: 100,
   });
   const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+  const priorSuccessor = predecessor && runs.find((run) =>
+    String(run.id) !== String(context.runId) &&
+    isRunnerWorkflow(run) &&
+    run.display_title === "Pizzabi handoff from " + predecessor
+  );
   const active = runs.filter((run) =>
     String(run.id) !== String(context.runId) &&
     run.status !== "completed" &&
     isRunnerWorkflow(run)
   );
   const conflicts = active.filter((run) => !predecessor || String(run.id) !== predecessor);
-  const allowed = conflicts.length === 0;
+  const allowed = conflicts.length === 0 && !priorSuccessor;
   const allowedParent = active.find((run) => String(run.id) === predecessor);
-  const reason = allowed
-    ? (allowedParent ? "declared_predecessor_overlap" : "no_conflicting_session")
-    : "independent_session_already_active";
+  const reason = priorSuccessor
+    ? "successor_already_registered"
+    : allowed
+      ? (allowedParent ? "declared_predecessor_overlap" : "no_conflicting_session")
+      : "independent_session_already_active";
   output(core, "allowed", allowed);
   output(core, "reason", reason);
   output(core, "active_run_ids", active.map((run) => run.id).join(","));
-  if (!allowed) {
+  if (!allowed && priorSuccessor) {
+    warn(core, "A successor for predecessor " + predecessor + " already exists as run " +
+      priorSuccessor.id + ". This duplicate exits without restoring state, starting services, or writing a snapshot.");
+  } else if (!allowed) {
     const ids = conflicts.map((run) => "#" + run.run_number + " (" + run.id + ")").join(", ");
     warn(core, "Not starting runner " + runnerId + "; conflicting active workflow run(s): " +
       ids + ". This dispatch exits without restoring state, starting services, or writing a snapshot.");
@@ -116,6 +126,9 @@ async function waitForPredecessor({
       owner, repo, run_id: Number(predecessor),
     });
     const run = runResponse.data || {};
+    if (!isRunnerWorkflow(run) || run.head_branch !== branchFromRef(context.ref)) {
+      throw new Error("Declared predecessor is not an arch-remote run on the same branch.");
+    }
 
     // A manual cancellation is authoritative even if an artifact had appeared.
     if (run.status === "completed" && run.conclusion === "cancelled") {
