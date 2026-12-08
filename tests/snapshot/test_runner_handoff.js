@@ -162,7 +162,7 @@ async function testConcurrencyGuard() {
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(101)] } });
   const manual = await guardRunnerSession({
     github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
-    overlapEnabled: true,
+    overlapEnabled: true, now: () => Date.parse("2026-12-07T16:30:00.000Z"),
   });
   assert.equal(manual.allowed, false);
   assert.equal(manual.reason, "independent_session_already_active");
