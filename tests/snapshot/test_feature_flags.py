@@ -19,6 +19,10 @@ class FeatureFlagTests(unittest.TestCase):
         self.assertIn("RUNNER_ENABLE_PRODUCTION_FEATURES == 'true'", workflow)
         self.assertIn("startsWith(github.ref, 'refs/heads/canary/')", workflow)
 
+    def test_runner_workflow_path_defaults_to_arch_remote(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("RUNNER_WORKFLOW_PATH: .github/workflows/arch-remote.yml", workflow)
+
     def test_default_path_keeps_global_queue_and_sequential_dispatch(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("|| 'ubuntu-remote-session' }}", workflow)
