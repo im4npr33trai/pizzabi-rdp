@@ -35,6 +35,22 @@ jobs:
           docker pull ubuntu:24.04
           docker pull python:3.12-slim
 
+      - name: Run real-container bind-mount visibility test
+        shell: bash
+        run: |
+          set -euo pipefail
+          host_dir="$RUNNER_TEMP/pizzabi-bind-mount-test"
+          container="pizzabi-bind-mount-test"
+          mkdir -p "$host_dir"
+          docker rm -f "$container" >/dev/null 2>&1 || true
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker run -d --name "$container" \
+            --volume "$host_dir:/mnt/pizzabi-test" \
+            ubuntu:24.04 sleep infinity
+          .github/scripts/check-mount-visibility.sh \
+            "$container" "$host_dir=/mnt/pizzabi-test"
+
       - name: Check shell syntax
         shell: bash
         run: |
