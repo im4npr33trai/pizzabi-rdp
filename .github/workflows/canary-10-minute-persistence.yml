@@ -158,6 +158,17 @@ jobs:
           print("Synthetic archive round-trip passed.")
           '
 
+
+      - name: Upload synthetic canary state artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-synthetic-state
+          path: |
+            ${{ runner.temp }}/canary-synthetic-state.tar.gz
+            ${{ runner.temp }}/canary-synthetic-state.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Cleanup isolated canary container
         if: always()
         run: docker rm -f pizzabi-persistence-canary >/dev/null 2>&1 || true
