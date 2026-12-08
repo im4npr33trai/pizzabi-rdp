@@ -1,7 +1,9 @@
 "use strict";
 
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+
 module.exports = async function selectPreviousRunnerArtifacts({ github, context, core, sourceGithub }) {
-  const workflowPath = process.env.RUNNER_WORKFLOW_PATH || ".github/workflows/arch-remote.yml";
+  const workflowPath = process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH;
   const workflowId = workflowPath.split("/").pop();
   const mode = process.env.RESTORE_MODE;
   const runnerId = process.env.RUNNER_ID;
