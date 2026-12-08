@@ -24,7 +24,7 @@ function makeApi(repository, runIds) {
         },
         async listWorkflowRuns() {
           return { data: { workflow_runs: runIds.map(id => ({
-            id, run_number: id, path: ".github/workflows/arch-remote.yml",
+            id, run_number: id, path: process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH,
             status: "completed", conclusion: "success", run_attempt: 1,
             created_at: new Date(id * 1000).toISOString(),
             head_sha: "sha-" + id, head_branch: "Singh"
