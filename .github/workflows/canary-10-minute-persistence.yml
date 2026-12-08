@@ -1,7 +1,9 @@
 name: 10-minute isolated persistence canary
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - 'canary/**'
 
 permissions:
   contents: read
@@ -67,12 +69,12 @@ jobs:
           docker pull python:3.12-slim
           mkdir -p "$RUNNER_TEMP/canary-workspace/.canary-fixture"
           mkdir -p "$RUNNER_TEMP/canary-opencode-data"
-          printf '%s\n' '{"fixture":"pizzabi-canary","generation":1,"synthetic":true}' \
+          printf '%s\\n' '{"fixture":"pizzabi-canary","generation":1,"synthetic":true}' \\
             > "$RUNNER_TEMP/canary-workspace/.canary-fixture/marker.json"
           docker rm -f pizzabi-persistence-canary >/dev/null 2>&1 || true
-          docker run -d --name pizzabi-persistence-canary \
-            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \
-            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \
+          docker run -d --name pizzabi-persistence-canary \\
+            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \\
+            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \\
             python:3.12-slim sleep infinity
           echo "Synthetic workspace and OpenCode directories are mounted into an isolated container."
 
@@ -91,8 +93,8 @@ jobs:
           assert mode.lower() == "wal", mode
           time.sleep(3600)
           '
-          .github/scripts/check-mount-visibility.sh pizzabi-persistence-canary \
-            "$RUNNER_TEMP/canary-workspace=/workspace" \
+          .github/scripts/check-mount-visibility.sh pizzabi-persistence-canary \\
+            "$RUNNER_TEMP/canary-workspace=/workspace" \\
             "$RUNNER_TEMP/canary-opencode-data=/home/remote/.local/share/opencode"
           for attempt in $(seq 1 20); do
             [ -s "$RUNNER_TEMP/canary-opencode-data/canary-fixture.sqlite3-wal" ] && break
@@ -117,9 +119,9 @@ jobs:
         run: |
           set -euo pipefail
           docker rm -f pizzabi-persistence-canary
-          docker run -d --name pizzabi-persistence-canary \
-            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \
-            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \
+          docker run -d --name pizzabi-persistence-canary \\
+            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \\
+            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \\
             python:3.12-slim sleep infinity
           docker exec pizzabi-persistence-canary python - <<'PY'
           import json
@@ -145,9 +147,9 @@ jobs:
           sha256sum "$archive" | tee "$archive.sha256"
           mkdir -p "$RUNNER_TEMP/canary-restore"
           tar -xzf "$archive" -C "$RUNNER_TEMP/canary-restore"
-          docker run --rm \
-            --volume "$RUNNER_TEMP/canary-restore/canary-workspace:/workspace" \
-            --volume "$RUNNER_TEMP/canary-restore/canary-opencode-data:/home/remote/.local/share/opencode" \
+          docker run --rm \\
+            --volume "$RUNNER_TEMP/canary-restore/canary-workspace:/workspace" \\
+            --volume "$RUNNER_TEMP/canary-restore/canary-opencode-data:/home/remote/.local/share/opencode" \\
             python:3.12-slim python -c '
           import json, sqlite3
           from pathlib import Path
@@ -157,7 +159,6 @@ jobs:
           assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
           print("Synthetic archive round-trip passed.")
           '
-
 
       - name: Upload synthetic canary state artifact
         uses: actions/upload-artifact@v4
