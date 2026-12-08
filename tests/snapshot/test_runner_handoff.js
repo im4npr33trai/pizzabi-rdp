@@ -34,8 +34,9 @@ async function testWorkflowPathConfiguration() {
 
   const canaryGate = await waitForPredecessor({
     github: githubFor({ id: 123, status: "in_progress", conclusion: null,
-      path: ".github/workflows/canary-10-minute-persistence.yml", head_branch: "Singh" }, [artifact]),
-    context, core: { setOutput() {}, notice() {}, warning() {} },
+      path: ".github/workflows/canary-10-minute-persistence.yml", head_branch: "canary/10-minute-persistence" }, [artifact]),
+    context: { ...context, ref: "refs/heads/canary/10-minute-persistence" },
+    core: { setOutput() {}, notice() {}, warning() {} },
     runnerId: "canary-fixture", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 1000, sleep: async () => {},
   });
