@@ -5,6 +5,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/arch-remote.yml"
+CANARY_WORKFLOW = ROOT / ".github/workflows/canary-10-minute-persistence.yml"
+HELPERS = [
+    ROOT / ".github/scripts/select-previous-runner-artifact.js",
+    ROOT / ".github/scripts/runner-handoff.js",
+    ROOT / ".github/scripts/dispatch-next-runner.js",
+]
 RESTORE = ROOT / ".github/scripts/restore-snapshot.sh"
 EXCLUSIONS = ROOT / ".github/scripts/snapshot-exclusions.txt"
 
@@ -20,8 +26,11 @@ class FeatureFlagTests(unittest.TestCase):
         self.assertIn("startsWith(github.ref, 'refs/heads/canary/')", workflow)
 
     def test_runner_workflow_path_defaults_to_arch_remote(self):
-        workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("RUNNER_WORKFLOW_PATH: .github/workflows/arch-remote.yml", workflow)
+        for helper in HELPERS:
+            self.assertIn('DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml"',
+                          helper.read_text(encoding="utf-8"))
+        canary = CANARY_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("RUNNER_WORKFLOW_PATH: .github/workflows/canary-10-minute-persistence.yml", canary)
 
     def test_default_path_keeps_global_queue_and_sequential_dispatch(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
