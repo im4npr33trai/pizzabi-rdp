@@ -1,6 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { guardRunnerSession, waitForPredecessor } = require("../../.github/scripts/runner-handoff");
+const { guardRunnerSession, waitForPredecessor, getWorkflowPath, getWorkflowId } = require("../../.github/scripts/runner-handoff");
 const { dispatchNextRunner } = require("../../.github/scripts/dispatch-next-runner");
 
 const context = { repo: { owner: "owner", repo: "repo" }, ref: "refs/heads/Singh", runId: 900 };
@@ -14,6 +14,33 @@ function githubFor(run, artifacts = []) {
     ] }] } }),
     listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
   } } };
+}
+async function testWorkflowPathConfiguration() {
+  delete process.env.RUNNER_WORKFLOW_PATH;
+  assert.equal(getWorkflowPath(), ".github/workflows/arch-remote.yml");
+  assert.equal(getWorkflowId(), "arch-remote.yml");
+
+  process.env.RUNNER_WORKFLOW_PATH = ".github/workflows/canary-10-minute-persistence.yml";
+  assert.equal(getWorkflowPath(), ".github/workflows/canary-10-minute-persistence.yml");
+  assert.equal(getWorkflowId(), "canary-10-minute-persistence.yml");
+  let requestedWorkflow = "";
+  const api = githubFor({});
+  api.rest.actions.listWorkflowRuns = async (args) => {
+    requestedWorkflow = args.workflow_id;
+    return { data: { workflow_runs: [] } };
+  };
+  await guardRunnerSession({ github: api, context, core: { setOutput() {}, notice() {}, warning() {} }, runnerId: "canary-fixture" });
+  assert.equal(requestedWorkflow, "canary-10-minute-persistence.yml");
+
+  const canaryGate = await waitForPredecessor({
+    github: githubFor({ id: 123, status: "in_progress", conclusion: null,
+      path: ".github/workflows/canary-10-minute-persistence.yml", head_branch: "Singh" }, [artifact]),
+    context, core: { setOutput() {}, notice() {}, warning() {} },
+    runnerId: "canary-fixture", predecessorRunId: "123",
+    waitCapSeconds: 5, now: () => 1000, sleep: async () => {},
+  });
+  assert.equal(canaryGate.proceed, true);
+  delete process.env.RUNNER_WORKFLOW_PATH;
 }
 async function testGateOutcomes() {
   let output = {};
@@ -192,6 +219,23 @@ async function testConcurrencyGuard() {
   assert.match(visibleSummary, /no automatic cancellation or takeover/);
   assert.match(visibleSummary, /manually resolve the stale GitHub run/);
 }
+async function testDispatchWorkflowPathConfiguration() {
+  process.env.RUNNER_WORKFLOW_PATH = ".github/workflows/canary-10-minute-persistence.yml";
+  const urls = [];
+  const fetchImpl = async (url, options = {}) => {
+    urls.push(url);
+    return options.method === "POST"
+      ? { ok: true, status: 204 }
+      : { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
+  };
+  const result = await dispatchNextRunner({
+    fetchImpl, token: "test", owner: "owner", repo: "repo", branch: "canary/10-minute-persistence",
+    parentRunId: "123", continueRunner: true,
+  });
+  assert.equal(result.dispatched, true);
+  assert.ok(urls.every(url => url.includes("/actions/workflows/canary-10-minute-persistence.yml/")));
+  delete process.env.RUNNER_WORKFLOW_PATH;
+}
 async function testDispatchIdempotency() {
   const marker = "Pizzabi handoff from 123";
   let posts = 0;
@@ -267,8 +311,10 @@ async function testCompletedSuccessorDoesNotBlockDispatch() {
 }
 
 (async () => {
+  await testWorkflowPathConfiguration();
   await testGateOutcomes();
   await testConcurrencyGuard();
+  await testDispatchWorkflowPathConfiguration();
   await testDispatchIdempotency();
   await testCompletedSuccessorDoesNotBlockDispatch();
   console.log("Runner handoff unit tests passed.");
