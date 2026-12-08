@@ -30,8 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      # Helper API lookups and successor dispatch target this workflow by default.
-      RUNNER_WORKFLOW_PATH: .github/workflows/arch-remote.yml
       # Repository feature variables are honored on canary/* branches. Production
       # remains on the known-good path until its separate owner-controlled gate is enabled.
       RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
@@ -2093,7 +2091,7 @@ jobs:
             await github.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              workflow_id: process.env.RUNNER_WORKFLOW_PATH.split("/").pop(),
+              workflow_id: "arch-remote.yml",
               ref: branch,
               inputs: { continue_runner: "true" },
             });
