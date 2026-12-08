@@ -98,7 +98,9 @@ async function run(mode, predecessor = "", workflowPath = "") {
   const pinned = await run("pinned");
   assert.equal(pinned.length, 1);
   assert.equal(pinned[0].run_id, "47467788256");
-  process.stdout.write("Artifact selector tests passed.\n");
+  const canary = await run("latest", "", ".github/workflows/canary-10-minute-persistence.yml");
+  assert.deepEqual(canary.map(item => item.run_id), ["130", "125", "120"]);
+  process.stdout.write("Artifact selector default and canary workflow-path tests passed.\n");
 })().catch(error => {
   process.stderr.write(String(error.stack || error) + "\n");
   process.exitCode = 1;
