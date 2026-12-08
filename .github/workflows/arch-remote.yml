@@ -2093,7 +2093,7 @@ jobs:
             await github.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              workflow_id: "arch-remote.yml",
+              workflow_id: process.env.RUNNER_WORKFLOW_PATH.split("/").pop(),
               ref: branch,
               inputs: { continue_runner: "true" },
             });
