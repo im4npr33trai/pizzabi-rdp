@@ -22,7 +22,8 @@ function makeApi(repository, runIds) {
             head_sha: "pinned-sha", head_branch: "Singh"
           }};
         },
-        async listWorkflowRuns() {
+        async listWorkflowRuns({ workflow_id }) {
+          assert.equal(workflow_id, (process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH).split("/").pop());
           return { data: { workflow_runs: runIds.map(id => ({
             id, run_number: id, path: process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH,
             status: "completed", conclusion: "success", run_attempt: 1,
