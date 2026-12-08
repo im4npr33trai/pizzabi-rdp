@@ -92,15 +92,14 @@ jobs:
           assert mode.lower() == "wal", mode
           time.sleep(3600)
           '
-          .github/scripts/check-mount-visibility.sh pizzabi-persistence-canary \\
-            "$RUNNER_TEMP/canary-workspace=/workspace" \\
-            "$RUNNER_TEMP/canary-opencode-data=/home/remote/.local/share/opencode"
+          .github/scripts/check-mount-visibility.sh pizzabi-persistence-canary "$RUNNER_TEMP/canary-workspace=/workspace" "$RUNNER_TEMP/canary-opencode-data=/home/remote/.local/share/opencode"
           for attempt in $(seq 1 20); do
             [ -s "$RUNNER_TEMP/canary-opencode-data/canary-fixture.sqlite3-wal" ] && break
             sleep 1
           done
           test -s "$RUNNER_TEMP/canary-opencode-data/canary-fixture.sqlite3-wal"
           echo "Synthetic workspace marker and live SQLite WAL are present."
+
 
       - name: Hold isolated persistence mounts for ten minutes
         shell: bash
@@ -118,10 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           docker rm -f pizzabi-persistence-canary
-          docker run -d --name pizzabi-persistence-canary \\
-            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \\
-            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \\
-            python:3.12-slim sleep infinity
+          docker run -d --name pizzabi-persistence-canary --volume "$RUNNER_TEMP/canary-workspace:/workspace" --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" python:3.12-slim sleep infinity
           docker exec pizzabi-persistence-canary python - <<'PY'
           import json
           import sqlite3
@@ -137,6 +133,7 @@ jobs:
           print("Synthetic workspace marker and SQLite WAL state survived container replacement.")
           PY
 
+
       - name: Archive and restore synthetic canary state
         shell: bash
         run: |
@@ -146,10 +143,7 @@ jobs:
           sha256sum "$archive" | tee "$archive.sha256"
           mkdir -p "$RUNNER_TEMP/canary-restore"
           tar -xzf "$archive" -C "$RUNNER_TEMP/canary-restore"
-          docker run --rm \\
-            --volume "$RUNNER_TEMP/canary-restore/canary-workspace:/workspace" \\
-            --volume "$RUNNER_TEMP/canary-restore/canary-opencode-data:/home/remote/.local/share/opencode" \\
-            python:3.12-slim python -c '
+          docker run --rm --volume "$RUNNER_TEMP/canary-restore/canary-workspace:/workspace" --volume "$RUNNER_TEMP/canary-restore/canary-opencode-data:/home/remote/.local/share/opencode" python:3.12-slim python -c '
           import json, sqlite3
           from pathlib import Path
           assert json.loads(Path("/workspace/.canary-fixture/marker.json").read_text())["synthetic"] is True
