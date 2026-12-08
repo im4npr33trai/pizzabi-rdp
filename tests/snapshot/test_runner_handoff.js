@@ -19,6 +19,18 @@ async function testWorkflowPathConfiguration() {
   delete process.env.RUNNER_WORKFLOW_PATH;
   assert.equal(getWorkflowPath(), ".github/workflows/arch-remote.yml");
   assert.equal(getWorkflowId(), "arch-remote.yml");
+  let defaultWorkflow = "";
+  const defaultApi = githubFor({});
+  defaultApi.rest.actions.listWorkflowRuns = async (args) => {
+    defaultWorkflow = args.workflow_id;
+    return { data: { workflow_runs: [] } };
+  };
+  await guardRunnerSession({
+    github: defaultApi, context,
+    core: { setOutput() {}, notice() {}, warning() {} },
+    runnerId: "default-fixture",
+  });
+  assert.equal(defaultWorkflow, "arch-remote.yml");
 
   process.env.RUNNER_WORKFLOW_PATH = ".github/workflows/canary-10-minute-persistence.yml";
   assert.equal(getWorkflowPath(), ".github/workflows/canary-10-minute-persistence.yml");
@@ -241,7 +253,9 @@ async function testDispatchIdempotency() {
   const marker = "Pizzabi handoff from 123";
   let posts = 0;
   let successorVisible = false;
-  const createFetch = async (_url, options = {}) => {
+  const requestedUrls = [];
+  const createFetch = async (url, options = {}) => {
+    requestedUrls.push(url);
     if (options.method === "POST") {
       posts += 1;
       const input = JSON.parse(options.body).inputs;
@@ -267,6 +281,7 @@ async function testDispatchIdempotency() {
   });
   assert.equal(first.dispatched, true);
   assert.equal(posts, 1);
+  assert.ok(requestedUrls.every(url => url.includes("/actions/workflows/arch-remote.yml/")));
 
   const second = await dispatchNextRunner({
     fetchImpl: createFetch, token: "test", owner: "owner", repo: "repo",
