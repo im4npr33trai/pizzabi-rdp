@@ -49,7 +49,7 @@ async function testWorkflowPathConfiguration() {
       path: ".github/workflows/canary-10-minute-persistence.yml", head_branch: "canary/10-minute-persistence" }, [artifact]),
     context: { ...context, ref: "refs/heads/canary/10-minute-persistence" },
     core: { setOutput() {}, notice() {}, warning() {} },
-    runnerId: "canary-fixture", predecessorRunId: "123",
+    runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 1000, sleep: async () => {},
   });
   assert.equal(canaryGate.proceed, true);
