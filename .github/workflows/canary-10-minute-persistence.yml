@@ -1,0 +1,159 @@
+name: 10-minute isolated persistence canary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pizzabi-isolated-persistence-canary-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  synthetic-persistence:
+    if: ${{ startsWith(github.ref, 'refs/heads/canary/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUNNER_WORKFLOW_PATH: .github/workflows/canary-10-minute-persistence.yml
+    steps:
+      - name: Checkout canary branch
+        uses: actions/checkout@v4
+
+      - name: Canary-only preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF" in
+            refs/heads/canary/*) ;;
+            *) echo "::error::This workflow is restricted to canary/* branches."; exit 1 ;;
+          esac
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          canary = json.loads(Path(".github/runner-persistence.canary.example.json").read_text())
+          production = json.loads(Path(".github/runner-persistence.json").read_text())
+          expected = {
+              "runner_id": "pizzabi-canary-01",
+              "root_folder": "pizzabi-rdp-canary",
+              "snapshots_folder": "synthetic-snapshots",
+              "latest_pointer": "canary-latest.json",
+          }
+          actual = {
+              "runner_id": canary["runner"]["id"],
+              "root_folder": canary["storage"]["root_folder"],
+              "snapshots_folder": canary["storage"]["snapshots_folder"],
+              "latest_pointer": canary["storage"]["latest_pointer"],
+          }
+          if actual != expected:
+              raise SystemExit(f"Canary persistence profile mismatch: {actual!r}")
+          if production["runner"]["id"] == expected["runner_id"]:
+              raise SystemExit("Canary runner ID overlaps production.")
+          if production["storage"]["root_folder"] == expected["root_folder"]:
+              raise SystemExit("Canary Drive root overlaps production.")
+          print("Preflight passed: canary identity and storage scope are isolated.")
+          PY
+          test "$RUNNER_WORKFLOW_PATH" = ".github/workflows/canary-10-minute-persistence.yml"
+          echo "Workflow helper path: $RUNNER_WORKFLOW_PATH"
+          echo "No production secrets, Tailscale, SSH, Drive, or runner dispatch are used."
+
+      - name: Prepare synthetic state and isolated container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker info >/dev/null
+          docker pull python:3.12-slim
+          mkdir -p "$RUNNER_TEMP/canary-workspace/.canary-fixture"
+          mkdir -p "$RUNNER_TEMP/canary-opencode-data"
+          printf '%s\n' '{"fixture":"pizzabi-canary","generation":1,"synthetic":true}' \
+            > "$RUNNER_TEMP/canary-workspace/.canary-fixture/marker.json"
+          docker rm -f pizzabi-persistence-canary >/dev/null 2>&1 || true
+          docker run -d --name pizzabi-persistence-canary \
+            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \
+            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \
+            python:3.12-slim sleep infinity
+          echo "Synthetic workspace and OpenCode directories are mounted into an isolated container."
+
+      - name: Start detached SQLite WAL fixture and verify bidirectional mounts
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -d pizzabi-persistence-canary python -c '
+          import sqlite3, time
+          db = "/home/remote/.local/share/opencode/canary-fixture.sqlite3"
+          c = sqlite3.connect(db)
+          mode = c.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+          c.execute("CREATE TABLE fixture (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+          c.execute("INSERT INTO fixture VALUES (?, ?)", ("state", "synthetic-wal-survived-container-replacement"))
+          c.commit()
+          assert mode.lower() == "wal", mode
+          time.sleep(3600)
+          '
+          .github/scripts/check-mount-visibility.sh pizzabi-persistence-canary \
+            "$RUNNER_TEMP/canary-workspace=/workspace" \
+            "$RUNNER_TEMP/canary-opencode-data=/home/remote/.local/share/opencode"
+          test -s "$RUNNER_TEMP/canary-opencode-data/canary-fixture.sqlite3-wal"
+          echo "Synthetic workspace marker and live SQLite WAL are present."
+
+      - name: Hold isolated persistence mounts for ten minutes
+        shell: bash
+        run: |
+          set -euo pipefail
+          started="$(date +%s)"
+          sleep 600
+          elapsed=$(( $(date +%s) - started ))
+          test "$elapsed" -ge 600
+          test "$(docker inspect -f '{{.State.Running}}' pizzabi-persistence-canary)" = "true"
+          echo "Ten-minute isolated container dwell completed (${elapsed}s)."
+
+      - name: Recreate container and verify synthetic WAL recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker rm -f pizzabi-persistence-canary
+          docker run -d --name pizzabi-persistence-canary \
+            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \
+            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \
+            python:3.12-slim sleep infinity
+          docker exec pizzabi-persistence-canary python - <<'PY'
+          import json
+          import sqlite3
+          from pathlib import Path
+
+          marker = json.loads(Path("/workspace/.canary-fixture/marker.json").read_text())
+          assert marker == {"fixture": "pizzabi-canary", "generation": 1, "synthetic": True}
+          db = "/home/remote/.local/share/opencode/canary-fixture.sqlite3"
+          connection = sqlite3.connect(db)
+          result = connection.execute("SELECT value FROM fixture WHERE key='state'").fetchone()
+          assert result == ("synthetic-wal-survived-container-replacement",), result
+          assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+          print("Synthetic workspace marker and SQLite WAL state survived container replacement.")
+          PY
+
+      - name: Archive and restore synthetic canary state
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/canary-synthetic-state.tar.gz"
+          tar -czf "$archive" -C "$RUNNER_TEMP" canary-workspace canary-opencode-data
+          sha256sum "$archive" | tee "$archive.sha256"
+          mkdir -p "$RUNNER_TEMP/canary-restore"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/canary-restore"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/canary-restore/canary-workspace:/workspace" \
+            --volume "$RUNNER_TEMP/canary-restore/canary-opencode-data:/home/remote/.local/share/opencode" \
+            python:3.12-slim python -c '
+          import json, sqlite3
+          from pathlib import Path
+          assert json.loads(Path("/workspace/.canary-fixture/marker.json").read_text())["synthetic"] is True
+          db = sqlite3.connect("/home/remote/.local/share/opencode/canary-fixture.sqlite3")
+          assert db.execute("SELECT value FROM fixture WHERE key=?", ("state",)).fetchone()
+          assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+          print("Synthetic archive round-trip passed.")
+          '
+
+      - name: Cleanup isolated canary container
+        if: always()
+        run: docker rm -f pizzabi-persistence-canary >/dev/null 2>&1 || true
