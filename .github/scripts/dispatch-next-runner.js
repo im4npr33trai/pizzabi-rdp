@@ -49,7 +49,7 @@ async function dispatchNextRunner({
   }
 
   const dispatchUrl = base + "/repos/" + encodeURIComponent(owner) + "/" +
-    encodeURIComponent(repo) + "/actions/workflows/" + WORKFLOW_ID + "/dispatches";
+    encodeURIComponent(repo) + "/actions/workflows/" + encodeURIComponent(workflowId) + "/dispatches";
   const created = await fetchImpl(dispatchUrl, {
     method: "POST",
     headers,
