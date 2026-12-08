@@ -69,12 +69,11 @@ jobs:
           docker pull python:3.12-slim
           mkdir -p "$RUNNER_TEMP/canary-workspace/.canary-fixture"
           mkdir -p "$RUNNER_TEMP/canary-opencode-data"
-          printf '%s\\n' '{"fixture":"pizzabi-canary","generation":1,"synthetic":true}' \\
-            > "$RUNNER_TEMP/canary-workspace/.canary-fixture/marker.json"
+          printf '%s\n' '{"fixture":"pizzabi-canary","generation":1,"synthetic":true}' > "$RUNNER_TEMP/canary-workspace/.canary-fixture/marker.json"
           docker rm -f pizzabi-persistence-canary >/dev/null 2>&1 || true
-          docker run -d --name pizzabi-persistence-canary \\
-            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \\
-            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \\
+          docker run -d --name pizzabi-persistence-canary \
+            --volume "$RUNNER_TEMP/canary-workspace:/workspace" \
+            --volume "$RUNNER_TEMP/canary-opencode-data:/home/remote/.local/share/opencode" \
             python:3.12-slim sleep infinity
           echo "Synthetic workspace and OpenCode directories are mounted into an isolated container."
 
