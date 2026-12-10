@@ -94,6 +94,9 @@ jobs:
               raise SystemExit("runner.id contains unsupported characters")
 
           storage = config["storage"]
+          drive_backup_enabled = storage.get("enabled", True)
+          if not isinstance(drive_backup_enabled, bool):
+              raise SystemExit("storage.enabled must be true or false")
           if storage.get("provider") != "google_drive":
               raise SystemExit("This workflow currently supports storage.provider='google_drive'")
           remote = str(storage.get("remote_name", "gdrive"))
@@ -136,6 +139,7 @@ jobs:
           drive_root = f"{remote}:{root_folder}/{runners_folder}/{runner_id}"
           values = {
               "runner_id": runner_id,
+              "drive_backup_enabled": str(drive_backup_enabled).lower(),
               "drive_root": drive_root,
               "snapshots_folder": snapshots_folder,
               "latest_pointer": latest_pointer,
@@ -184,11 +188,17 @@ jobs:
         id: drive
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          DRIVE_BACKUP_ENABLED: ${{ steps.persistence.outputs.drive_backup_enabled }}
           DRIVE_ROOT: ${{ steps.persistence.outputs.drive_root }}
           SNAPSHOTS_FOLDER: ${{ steps.persistence.outputs.snapshots_folder }}
         run: |
           set -euo pipefail
           echo "enabled=false" >> "$GITHUB_OUTPUT"
+
+          if [ "${DRIVE_BACKUP_ENABLED:-true}" != "true" ]; then
+            echo "::notice::Google Drive backup is disabled by .github/runner-persistence.json. GitHub Artifact persistence remains active."
+            exit 0
+          fi
 
           if [ -z "${RCLONE_CONFIG_B64//[[:space:]]/}" ]; then
             echo "::notice::Google Drive backup is not configured. GitHub Artifact persistence remains active."
