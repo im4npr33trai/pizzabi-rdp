@@ -14,6 +14,11 @@ on:
         required: false
         default: ""
         type: string
+      maintenance_minutes:
+        description: "Minutes from job start before the runner rotates and finalizes (20-340; default 340)"
+        required: false
+        default: "340"
+        type: string
 
 permissions:
   contents: read
@@ -40,6 +45,25 @@ jobs:
     steps:
       - name: Record Job Start Time
         run: echo "JOB_STARTED_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Validate Maintenance Duration
+        id: maintenance_window
+        env:
+          MAINTENANCE_MINUTES_INPUT: ${{ inputs.maintenance_minutes }}
+        run: |
+          set -euo pipefail
+          requested="${MAINTENANCE_MINUTES_INPUT:-340}"
+          if ! [[ "$requested" =~ ^[1-9][0-9]{0,3}$ ]]; then
+            echo "::error::maintenance_minutes must be a positive integer between 20 and 340 minutes."
+            exit 1
+          fi
+          minutes=$((10#$requested))
+          if (( minutes < 20 || minutes > 340 )); then
+            echo "::error::maintenance_minutes must be between 20 and 340 minutes."
+            exit 1
+          fi
+          echo "minutes=$minutes" >> "$GITHUB_OUTPUT"
+          echo "Configured maintenance duration: $minutes minutes from job start."
 
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -1344,6 +1368,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CONTINUE_RUNNER: ${{ inputs.continue_runner }}
           HANDOFF_LEAD_SECONDS: ${{ vars.RUNNER_HANDOFF_LEAD_SECONDS || '360' }}
+          MAINTENANCE_MINUTES: ${{ steps.maintenance_window.outputs.minutes }}
         run: |
           set -euo pipefail
           TS_IP="$(tailscale ip -4 | head -n 1)"
@@ -1379,9 +1404,20 @@ jobs:
           echo "zed ssh://remote@pizzabi-runner:2222/workspace"
           echo "========================================"
 
-          # Six-hour GitHub job cap; rotate the runner at 5h40 from job start
-          # to reserve the final 20 minutes for cleanup, snapshot and handoff.
-          SESSION_LIFETIME_SECONDS=$((340 * 60))
+          # Six-hour GitHub job cap; the default 340-minute window rotates the
+          # runner 5h40 after job start to reserve the final 20 minutes for
+          # cleanup, snapshot and handoff. A shorter validated window is used
+          # only for explicitly requested maintenance tests.
+          if ! [[ "${MAINTENANCE_MINUTES:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+            echo "::error::Maintenance duration was not validated; refusing to start the maintenance window."
+            exit 1
+          fi
+          MAINTENANCE_MINUTES=$((10#$MAINTENANCE_MINUTES))
+          if (( MAINTENANCE_MINUTES < 20 || MAINTENANCE_MINUTES > 340 )); then
+            echo "::error::Maintenance duration is outside the allowed 20-340 minute range."
+            exit 1
+          fi
+          SESSION_LIFETIME_SECONDS=$((MAINTENANCE_MINUTES * 60))
           ROTATION_DEADLINE_EPOCH=$((JOB_STARTED_EPOCH + SESSION_LIFETIME_SECONDS))
           NOW_EPOCH="$(date +%s)"
           SESSION_BUDGET_SECONDS=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
@@ -1394,7 +1430,13 @@ jobs:
           HANDOFF_DISPATCHED=false
 
           if (( SESSION_BUDGET_SECONDS > 0 )); then
-            echo "Runner rotation threshold: 340 minutes from job start (5h40); 20-minute finalization reserve remains."
+            echo "Runner rotation threshold: ${MAINTENANCE_MINUTES} minutes from job start."
+            echo "Calculated rotation deadline: $(date -u -d "@$ROTATION_DEADLINE_EPOCH" -Iseconds) (epoch $ROTATION_DEADLINE_EPOCH)."
+            if (( MAINTENANCE_MINUTES == 340 )); then
+              echo "Default window selected; the 20-minute finalization reserve remains under the six-hour job timeout."
+            else
+              echo "Maintenance window override selected; the finalization reserve still starts after ${MAINTENANCE_MINUTES} minutes."
+            fi
             echo "Successor preparation lead: ${HANDOFF_LEAD_SECONDS}s (default: ~220s measured prep + ~140s margin)."
             echo "Time remaining before rotation: $((SESSION_BUDGET_SECONDS / 60)) minutes."
             while (( $(date +%s) < ROTATION_DEADLINE_EPOCH )); do
@@ -1425,13 +1467,13 @@ jobs:
               sleep "$SLEEP_FOR"
             done
           else
-            echo "::warning::Setup reached the 5h40 rotation threshold. Starting finalization immediately."
+            echo "::warning::Setup reached the ${MAINTENANCE_MINUTES}-minute rotation threshold. Starting finalization immediately."
           fi
 
           # Only normal timer completion produces this output. Manual cancellation
           # cancels this step, so the successor dispatch condition cannot pass.
           echo "rotation_due=true" >> "$GITHUB_OUTPUT"
-          echo "The 5h40 runner lifetime completed. Starting cleanup and snapshot."
+          echo "The ${MAINTENANCE_MINUTES}-minute runner lifetime completed. Starting cleanup and snapshot."
 
       - name: Flush Herdr Sessions Before Snapshot
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && (always()) }}
