@@ -49,9 +49,11 @@ jobs:
 
       - name: Check JavaScript syntax
         run: |
+          node --check .github/scripts/source-github-client.js
           node --check .github/scripts/select-previous-runner-artifact.js
           node --check .github/scripts/runner-handoff.js
           node --check .github/scripts/dispatch-next-runner.js
+          node tests/snapshot/test_source_github_client.js
           node tests/snapshot/test_artifact_selector.js
           node tests/snapshot/test_runner_handoff.js
 

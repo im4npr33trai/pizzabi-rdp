@@ -14,6 +14,42 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
   const sourceApi = sourceRepository === currentRepository ? github : sourceGithub;
 
+  function hasActionsApi(client) {
+    return Boolean(
+      client &&
+        client.rest &&
+        client.rest.actions &&
+        typeof client.rest.actions.getWorkflowRun === "function" &&
+        typeof client.rest.actions.listWorkflowRuns === "function" &&
+        typeof client.rest.actions.listWorkflowRunArtifacts === "function"
+    );
+  }
+
+  function isPermissionError(error) {
+    return Boolean(error && (error.status === 401 || error.status === 403));
+  }
+
+  function describeSourceFailure(error) {
+    const detail = error && error.message ? error.message : String(error);
+    const status = error && error.status ? " (HTTP " + error.status + ")" : "";
+    const tokenHint = sourceRepository === currentRepository
+      ? "Verify the workflow token can read this repository."
+      : "Verify SOURCE_REPO_TOKEN is valid and has Actions read access to the source repository.";
+    return new Error(
+      "Could not query configured source repository " + sourceRepository +
+        ": " + detail + status + ". " + tokenHint +
+        " Refusing to continue with an unverified restore source."
+    );
+  }
+
+  if (sourceRepository !== currentRepository && !hasActionsApi(sourceApi)) {
+    throw new Error(
+      "A cross-repository restore source is configured, but no authenticated " +
+        "source client was provided. Refusing to query the current repository " +
+        "as a substitute."
+    );
+  }
+
   function clearSelection() {
     core.setOutput("candidates", "[]");
     for (const key of ["repository", "run_id", "artifact_id", "artifact_name",
@@ -95,6 +131,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       });
       seenArtifacts.add(String(artifact.id));
     } catch (error) {
+      if (isPermissionError(error)) throw describeSourceFailure(error);
       core.warning("Could not validate pinned recovery artifact: " + (error.message || String(error)));
     }
   }
@@ -169,12 +206,17 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
           sort: "created", direction: "desc", per_page: 100
         });
       } catch (error) {
+        if (entry.name === sourceRepository && entry.name !== currentRepository) {
+          throw describeSourceFailure(error);
+        }
         core.warning("Could not list workflow runs in " + entry.name + ": " + (error.message || String(error)));
         continue;
       }
       for (const run of runs.data.workflow_runs) {
         if (String(run.id) === String(context.runId) ||
             run.path !== workflowPath ||
+            (process.env.TARGET_BRANCH && run.head_branch &&
+              run.head_branch !== process.env.TARGET_BRANCH) ||
             run.status !== "completed" || run.conclusion !== "success") continue;
         if (driveRestored && (Number(run.id) < driveRunId ||
             (Number(run.id) === driveRunId && !driveRestoreIncomplete))) continue;
@@ -186,6 +228,9 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
             owner, repo, run_id: run.id, per_page: 100
           });
         } catch (error) {
+          if (entry.name === sourceRepository && entry.name !== currentRepository) {
+            throw describeSourceFailure(error);
+          }
           core.warning("Could not list artifacts for " + entry.name + " run #" +
             run.run_number + ": " + (error.message || String(error)));
           continue;

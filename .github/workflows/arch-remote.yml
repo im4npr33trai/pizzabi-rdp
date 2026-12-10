@@ -834,9 +834,13 @@ jobs:
         with:
           github-token: ${{ github.token }}
           script: |
-            const sourceGithub = process.env.SOURCE_REPO_TOKEN
-              ? require("@actions/github").getOctokit(process.env.SOURCE_REPO_TOKEN)
-              : github;
+            const { createSourceGithubClient } = require(
+              process.env.GITHUB_WORKSPACE + "/.github/scripts/source-github-client.js"
+            );
+            const sourceGithub = createSourceGithubClient({
+              github,
+              token: process.env.SOURCE_REPO_TOKEN,
+            });
             const selectPreviousRunnerArtifact = require(
               process.env.GITHUB_WORKSPACE + "/.github/scripts/select-previous-runner-artifact.js"
             );
