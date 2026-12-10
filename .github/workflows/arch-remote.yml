@@ -39,7 +39,6 @@ jobs:
       # remains on the known-good path until its separate owner-controlled gate is enabled.
       RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
       RUNNER_ENABLE_EARLY_HANDOFF: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_EARLY_HANDOFF == 'true' || 'false' }}
-      RUNNER_ENABLE_HERMES_EXCLUSION: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_HERMES_EXCLUSION == 'true' || 'false' }}
       RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
 
     steps:
@@ -74,6 +73,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
+          import os
           import re
           from pathlib import Path
 
@@ -83,6 +83,11 @@ jobs:
           config = json.loads(config_path.read_text(encoding="utf-8"))
           if config.get("schema_version") != 1:
               raise SystemExit("Unsupported runner persistence config schema_version")
+
+          features = config.get("features", {})
+          hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)
+          if not isinstance(hermes_checkout_exclusion, bool):
+              raise SystemExit("features.hermes_checkout_exclusion must be true or false")
 
           runner_id = str(config["runner"]["id"])
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
@@ -141,12 +146,18 @@ jobs:
               "source_run_id": run_id,
               "source_artifact_id": artifact_id,
               "source_artifact_name": artifact_name,
-              "source_workflow_path": workflow_path
+              "source_workflow_path": workflow_path,
+              "hermes_checkout_exclusion": str(hermes_checkout_exclusion).lower()
           }
           for key, value in values.items():
               print(f"{key}={value}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(
+                  f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\\n"
+              )
           PY
           echo "Runner persistence profile loaded."
+          echo "Hermes checkout exclusion from config: $(sed -n 's/^hermes_checkout_exclusion=//p' \"$GITHUB_OUTPUT\")"
 
       - name: Guard Runner Concurrency
         id: session_guard
