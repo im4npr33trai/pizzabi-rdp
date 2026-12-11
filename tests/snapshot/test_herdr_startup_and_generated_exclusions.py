@@ -6,7 +6,6 @@ runner mounts, real workspaces, OpenCode state, or agent sessions.
 """
 from __future__ import annotations
 
-import re
 import subprocess
 import tarfile
 import tempfile
@@ -153,9 +152,10 @@ class GeneratedOutputExclusionTests(unittest.TestCase):
         functions = cleanup.split("cleanup_project_outputs() {")[1:]
         self.assertEqual(len(functions), 2, "both container and fallback cleanup paths expected")
         for body in functions:
-            closing = re.search(r"(?m)^[ \\t]*\\}", body)
+            function_lines = body.splitlines()
+            closing = next((index for index, line in enumerate(function_lines) if line.strip() == "}"), None)
             self.assertIsNotNone(closing, "cleanup function closing brace not found")
-            function_body = body[:closing.start()]
+            function_body = "\n".join(function_lines[:closing])
             self.assertNotIn("-name target", function_body)
 
     def test_herdr_server_starts_after_restore_and_proxy_setup(self):
