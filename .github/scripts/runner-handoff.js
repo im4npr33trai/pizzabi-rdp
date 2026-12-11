@@ -142,13 +142,18 @@ async function guardRunnerSession({
   };
 }
 
-function findPredecessorArtifact(artifacts, runnerId, runId) {
+function findPredecessorArtifact(artifacts, runnerId, runId, runAttempt = "") {
   const prefix = ARTIFACT_PREFIX + runnerId + "-" + runId + "-";
+  const expectedName = /^\d+$/.test(String(runAttempt || ""))
+    ? prefix + String(runAttempt)
+    : "";
   return artifacts.find((artifact) =>
     artifact && !artifact.expired &&
     typeof artifact.name === "string" &&
-    artifact.name.startsWith(prefix) &&
-    /^\d+$/.test(artifact.name.slice(prefix.length))
+    (expectedName
+      ? artifact.name === expectedName
+      : artifact.name.startsWith(prefix) &&
+        /^\d+$/.test(artifact.name.slice(prefix.length)))
   );
 }
 
@@ -233,7 +238,7 @@ async function waitForPredecessor({
     } catch (error) {
       warn(core, "Could not list predecessor artifacts yet: " + error.message);
     }
-    const artifact = findPredecessorArtifact(artifacts, runnerId, predecessor);
+    const artifact = findPredecessorArtifact(artifacts, runnerId, predecessor, run.run_attempt);
     if (artifact) {
       const sessionEndedAt = await previousSessionEnd(github, owner, repo, predecessor, core);
       const gateOpenedAt = new Date(now()).toISOString();
