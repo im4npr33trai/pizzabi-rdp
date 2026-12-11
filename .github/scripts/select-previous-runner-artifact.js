@@ -111,12 +111,35 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       const run = runResponse.data;
       if (run.path !== workflowPath ||
           run.head_branch !== String(process.env.TARGET_BRANCH || "") ||
-          run.status !== "completed" ||
-          run.conclusion !== "success") {
+          run.status !== "completed") {
         throw new Error(
           "Requested source run " + sourceRunIdOverride +
-          " is not a completed successful run for the configured workflow and target branch."
+          " is not a completed run for the configured workflow and target branch."
         );
+      }
+
+      if (run.conclusion !== "success") {
+        if (run.conclusion !== "cancelled" ||
+            typeof sourceApi.rest.actions.listJobsForWorkflowRun !== "function") {
+          throw new Error(
+            "Requested source run " + sourceRunIdOverride +
+            " is not successful; only a cancelled run with verified snapshot and upload steps is eligible."
+          );
+        }
+        const jobsResponse = await sourceApi.rest.actions.listJobsForWorkflowRun({
+          owner, repo, run_id: Number(sourceRunIdOverride), per_page: 100
+        });
+        const snapshotWasPublished = jobsResponse.data.jobs.some(job => {
+          const steps = new Map((job.steps || []).map(step => [step.name, step.conclusion]));
+          return steps.get("Create Workspace Snapshot") === "success" &&
+            steps.get("Upload Workspace Artifact") === "success";
+        });
+        if (!snapshotWasPublished) {
+          throw new Error(
+            "Cancelled source run " + sourceRunIdOverride +
+            " did not complete both snapshot creation and artifact upload successfully."
+          );
+        }
       }
 
       const attempt = Number(run.run_attempt || 1);
@@ -258,6 +281,16 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   }
 
   await addExplicitSourceRunOverride();
+  if (sourceRunIdOverride) {
+    // A one-time explicit recovery must use only the requested run. Do not
+    // silently fall back to another snapshot if its artifact cannot restore.
+    if (!candidates.length) {
+      throw new Error("The explicitly requested restore source produced no eligible artifact.");
+    }
+    setCandidates(candidates);
+    core.notice("Using only the explicitly requested one-time restore source; automatic fallback is disabled for this dispatch.");
+    return;
+  }
   await addPinned();
   await addPredecessorArtifact();
 
