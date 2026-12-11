@@ -62,7 +62,7 @@ async function guardRunnerSession({
   );
 
   const successorMarker = "Pizzabi handoff from " + predecessor;
-  const activeSuccessors = predecessor ? active.filter((run) =>
+  const activeSuccessors = overlapEnabled && predecessor ? active.filter((run) =>
     run.display_title === successorMarker || run.run_name === successorMarker
   ) : [];
   const successorIds = new Set(activeSuccessors.map((run) => String(run.id)));
