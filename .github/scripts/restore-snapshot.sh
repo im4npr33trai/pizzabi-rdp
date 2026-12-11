@@ -135,17 +135,19 @@ PY
 
 # Shared validator also powers the completeness audit and carry-forward checks.
 validate_archive() {
-  python3 - "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" "$1" "${2:-}" <<'PY'
+  python3 - "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" "$1" "${2:-}" "${3:-}" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 from archive_safety import validate_archive
 try:
-    validate_archive(sys.argv[2], sys.argv[3] or None)
+    skipped = {name for name in sys.argv[4].split(",") if name}
+    validate_archive(sys.argv[2], sys.argv[3] or None, skip_top_level=skipped)
 except Exception as error:
     print(f"Unsafe or unreadable archive: {type(error).__name__}", file=sys.stderr)
     raise SystemExit(1)
 PY
 }
+
 
 if [ "$HAVE_MANIFEST" = true ] && ! verify_checksum "manifest" "$RESTORE_DIR/snapshot-manifest.json" "snapshot-manifest.json"; then
   if [ "$VERIFY_ONLY" = true ]; then echo "Manifest checksum verification failed." >&2; else echo "::error::Snapshot manifest checksum is missing or invalid."; fi
@@ -243,41 +245,39 @@ for name in "${CANDIDATES[@]}"; do
 
   stage="$(mktemp -d "$TARGET_ROOT/.restore-$name.XXXXXX")"
   payload="$stage/payload"
-  backup="$TARGET_ROOT/.backup-$name-$$"
+  preserve_top_level=""
+  if [ "$name" = "hermes-data" ] &&
+     [ "${RUNNER_ENABLE_HERMES_EXCLUSION:-false}" = "true" ]; then
+    # Only explicit opt-in skips the archived checkout and preserves the prepared one.
+    preserve_top_level="hermes-agent"
+  fi
   mkdir -p "$payload"
-  if ! safe_extract "$archive" "$payload"; then
+  if ! validate_archive "$archive" "$payload" "$preserve_top_level"; then
     rm -rf "$stage"
     echo "::warning::SKIP $name: unsafe/corrupt archive; existing state kept."
     SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
   fi
 
   target="$TARGET_ROOT/$target_name"
-  had_old=false
-  if [ -e "$target" ] || [ -L "$target" ]; then
-    rm -rf "$backup"
-    if ! mv "$target" "$backup"; then
-      rm -rf "$stage"
-      echo "::warning::SKIP $name: could not preserve existing target."
-      SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name"); continue
-    fi
-    had_old=true
-  fi
-
-  if mv "$payload" "$target"; then
-    if [ "$had_old" = true ]; then
-      rm -rf "$backup" || echo "::warning::Could not remove old backup for $name."
-    fi
+  promotion_status=0
+  if python3 "$(dirname "${BASH_SOURCE[0]}")/replace_directory_contents.py" \
+       --target "$target" \
+       --payload "$payload" \
+       --rollback-parent "$TARGET_ROOT" \
+       --preserve-top-level "$preserve_top_level"; then
     rm -rf "$stage"
     RESTORED=$((RESTORED+1))
     RESTORED_ARCHIVES+=("$name")
-    echo "Restored $name."
+    echo "Restored $name in place; mounted directory inode was preserved."
   else
-    if [ "$had_old" = true ] && [ ! -e "$target" ]; then
-      mv "$backup" "$target" || echo "::error::Rollback failed for $name; backup remains at $backup."
+    promotion_status=$?
+    if [ "$promotion_status" -eq 2 ]; then
+      echo "::error::CRITICAL: $name restore rollback failed. Previous contents remain in the external rollback directory; refusing to continue."
+      exit 2
     fi
     rm -rf "$stage"
-    echo "::warning::SKIP $name: replacement failed; previous state preserved where possible."
-    SKIPPED=$((SKIPPED+1))
+    echo "::warning::SKIP $name: in-place promotion failed; previous contents were rolled back."
+    SKIPPED=$((SKIPPED+1)); SKIPPED_ARCHIVES+=("$name")
   fi
 done
 

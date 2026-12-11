@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Static safety tests for default-off runner feature flags and legacy queue behaviour."""
+from pathlib import Path
+import json
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github/workflows/arch-remote.yml"
+RESTORE = ROOT / ".github/scripts/restore-snapshot.sh"
+EXCLUSIONS = ROOT / ".github/scripts/snapshot-exclusions.txt"
+CONFIG = ROOT / ".github/runner-persistence.json"
+
+class FeatureFlagTests(unittest.TestCase):
+    def test_warm_handoff_flags_are_enabled_in_json_and_read_by_workflow(self):
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        features = config["features"]
+        self.assertIs(features["runner_enable_production_features"], True)
+        self.assertIs(features["runner_enable_overlap"], True)
+        self.assertIs(features["runner_enable_early_handoff"], True)
+
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("feature_values = {key: features.get(key, False) for key in feature_keys}", workflow)
+        self.assertIn('RUNNER_ENABLE_OVERLAP={str(overlap_enabled).lower()}', workflow)
+        self.assertIn('RUNNER_ENABLE_EARLY_HANDOFF={str(early_handoff_enabled).lower()}', workflow)
+
+    def test_concurrency_groups_are_predecessor_scoped_and_guard_controls_overlap(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        guard = (ROOT / ".github/scripts/runner-handoff.js").read_text(encoding="utf-8")
+        self.assertIn("inputs.predecessor_run_id || 'manual'", workflow)
+        self.assertIn("overlapEnabled && predecessor ? active.filter", guard)
+        self.assertIn("const allowedParent = overlapEnabled ?", guard)
+
+    def test_hermes_exclusion_flag_is_read_from_the_persistence_config(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        # The Hermes exclusion is configuration-driven, not repository-variable
+        # driven. It must stay absent from the job-level flag expressions and
+        # default to disabled when the config omits it.
+        self.assertIn("RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
+        self.assertNotIn("vars.RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
+        self.assertIn(
+            'hermes_checkout_exclusion = feature_values["hermes_checkout_exclusion"]',
+            workflow,
+        )
+        self.assertIn(
+            'f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\\n"',
+            workflow,
+        )
+
+    def test_default_path_keeps_global_queue_and_sequential_dispatch(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("inputs.predecessor_run_id || 'manual'", workflow)
+        self.assertIn("Start Next Remote Runner Session (serialized fallback)", workflow)
+        self.assertIn("env.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || env.RUNNER_ENABLE_OVERLAP != 'true'", workflow)
+        maintain = workflow[workflow.index("      - name: Maintain Remote Linux Session"):
+                            workflow.index("      - name: Flush Herdr Sessions Before Snapshot")]
+        condition = maintain[maintain.index('if [[ "$CONTINUE_RUNNER"'):maintain.index("SLEEP_FOR=")]
+        self.assertIn('"$RUNNER_ENABLE_EARLY_HANDOFF" == "true"', condition)
+        self.assertIn('"$RUNNER_ENABLE_OVERLAP" == "true"', condition)
+
+    def test_hermes_exclusion_is_opt_in_and_exclusion_rules_are_unchanged(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        restore = RESTORE.read_text(encoding="utf-8")
+        self.assertIn('[ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]', workflow)
+        self.assertIn('[ "${RUNNER_ENABLE_HERMES_EXCLUSION:-false}" = "true" ]', restore)
+        self.assertIn("hermes-data:/hermes-agent", EXCLUSIONS.read_text(encoding="utf-8"))
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

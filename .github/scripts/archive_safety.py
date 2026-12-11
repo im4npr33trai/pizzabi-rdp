@@ -55,7 +55,12 @@ def inspect_archive(path: str | Path) -> tuple[list[tarfile.TarInfo], set[str], 
     return members, seen, absolute_symlinks
 
 
-def validate_archive(path: str | Path, destination: str | Path | None = None) -> tuple[set[str], int]:
+def validate_archive(
+    path: str | Path,
+    destination: str | Path | None = None,
+    *,
+    skip_top_level: set[str] | tuple[str, ...] | list[str] = (),
+) -> tuple[set[str], int]:
     members, names, absolute_symlinks = inspect_archive(path)
     if destination is None:
         return names, absolute_symlinks
@@ -63,8 +68,20 @@ def validate_archive(path: str | Path, destination: str | Path | None = None) ->
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink():
         raise ValueError("destination root is a symlink")
+    # Validate the complete archive above, including skipped legacy members.
+    # Skipped entries are not destination-preflighted or extracted: the existing
+    # prepared checkout may itself contain links and is intentionally untouched.
+    skipped = set(skip_top_level)
+
+    def should_skip(member: tarfile.TarInfo) -> bool:
+        normalized = _member_name(member.name)
+        top_level = normalized.split("/", 1)[0] if normalized not in ("", ".") else ""
+        return top_level in skipped
+
     # Refuse to extract through any symlink already present in the destination.
     for member in members:
+        if should_skip(member):
+            continue
         name = _member_name(member.name)
         if name in ("", "."):
             continue
@@ -76,11 +93,12 @@ def validate_archive(path: str | Path, destination: str | Path | None = None) ->
         final_path = root / name
         if final_path.is_symlink():
             raise ValueError("destination member would overwrite an existing symlink")
+    extract_members = [member for member in members if not should_skip(member)]
     with tarfile.open(path, "r:gz") as archive:
         def safe_filter(member: tarfile.TarInfo, destination_path: str) -> tarfile.TarInfo:
             _member_name(member.name)
             # Header relationships were checked as a complete set above. Keep
             # symlink targets unchanged, including absolute targets.
             return member
-        archive.extractall(path=root, members=members, filter=safe_filter)
+        archive.extractall(path=root, members=extract_members, filter=safe_filter)
     return names, absolute_symlinks

@@ -6,20 +6,34 @@ import os
 import sys
 from archive_safety import validate_archive
 
-def load(path):
+def load(path, component=None):
+    """Load shared rules and only the rules scoped to the requested component."""
     patterns = []
     if path and os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
             for line in handle:
                 line = line.strip()
-                if line and not line.startswith("#"):
+                if not line or line.startswith("#"):
+                    continue
+                if ":" in line and not line.startswith("/"):
+                    scope, pattern = line.split(":", 1)
+                    if scope != component:
+                        continue
+                    patterns.append(pattern)
+                else:
                     patterns.append(line.rstrip("/"))
     return patterns
 
 def excluded(relative, patterns):
+    # Relative paths are rooted at the component directory.
     parts = relative.split("/")
     for pattern in patterns:
-        if "/" in pattern:
+        if pattern.startswith("/"):
+            # Leading slash means component-root anchored, not basename matching.
+            root_entry = pattern.lstrip("/")
+            if relative == root_entry or relative.startswith(root_entry + "/"):
+                return True
+        elif "/" in pattern:
             if fnmatch.fnmatch(relative, pattern):
                 return True
         elif any(fnmatch.fnmatch(part, pattern) for part in parts):
@@ -58,12 +72,19 @@ def main():
     parser.add_argument("--source")
     parser.add_argument("--archive")
     parser.add_argument("--exclusions")
+    parser.add_argument("--component")
     parser.add_argument("--print-tar-args", action="store_true")
+    parser.add_argument("--print-rsync-args", action="store_true")
     args = parser.parse_args()
-    patterns = load(args.exclusions)
-    if args.print_tar_args:
+    patterns = load(args.exclusions, args.component)
+    if args.print_tar_args or args.print_rsync_args:
         for pattern in patterns:
-            print(f"--exclude={pattern}")
+            if pattern.startswith("/"):
+                # GNU tar stores paths as ./entry; rsync anchors at transfer root.
+                value = "." + pattern if args.print_tar_args else pattern
+            else:
+                value = pattern
+            print(f"--exclude={value}")
         return 0
     if not (args.source and args.archive):
         parser.error("--source and --archive are required")

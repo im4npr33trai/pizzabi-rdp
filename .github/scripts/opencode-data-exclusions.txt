@@ -1,0 +1,3 @@
+# OpenCode application data has a dedicated worktree checkout directory.
+# Preserve sessions, auth, and other OpenCode state; omit only generated worktree trees.
+/worktree

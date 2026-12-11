@@ -1,6 +1,10 @@
 "use strict";
 
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+
 module.exports = async function selectPreviousRunnerArtifacts({ github, context, core, sourceGithub }) {
+  const workflowPath = process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH;
+  const workflowId = workflowPath.split("/").pop();
   const mode = process.env.RESTORE_MODE;
   const runnerId = process.env.RUNNER_ID;
   const driveRestored = process.env.DRIVE_RESTORED === "true";
@@ -9,6 +13,43 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   const currentRepository = context.repo.owner + "/" + context.repo.repo;
   const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
   const sourceApi = sourceRepository === currentRepository ? github : sourceGithub;
+  const sourceRunIdOverride = String(process.env.RESTORE_SOURCE_RUN_ID_OVERRIDE || "").trim();
+
+  function hasActionsApi(client) {
+    return Boolean(
+      client &&
+        client.rest &&
+        client.rest.actions &&
+        typeof client.rest.actions.getWorkflowRun === "function" &&
+        typeof client.rest.actions.listWorkflowRuns === "function" &&
+        typeof client.rest.actions.listWorkflowRunArtifacts === "function"
+    );
+  }
+
+  function isPermissionError(error) {
+    return Boolean(error && (error.status === 401 || error.status === 403));
+  }
+
+  function describeSourceFailure(error) {
+    const detail = error && error.message ? error.message : String(error);
+    const status = error && error.status ? " (HTTP " + error.status + ")" : "";
+    const tokenHint = sourceRepository === currentRepository
+      ? "Verify the workflow token can read this repository."
+      : "Verify SOURCE_REPO_TOKEN is valid and has Actions read access to the source repository.";
+    return new Error(
+      "Could not query configured source repository " + sourceRepository +
+        ": " + detail + status + ". " + tokenHint +
+        " Refusing to continue with an unverified restore source."
+    );
+  }
+
+  if (sourceRepository !== currentRepository && !hasActionsApi(sourceApi)) {
+    throw new Error(
+      "A cross-repository restore source is configured, but no authenticated " +
+        "source client was provided. Refusing to query the current repository " +
+        "as a substitute."
+    );
+  }
 
   function clearSelection() {
     core.setOutput("candidates", "[]");
@@ -56,6 +97,71 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   const candidates = [];
   const seenArtifacts = new Set();
 
+  async function addExplicitSourceRunOverride() {
+    if (!sourceRunIdOverride) return;
+    if (!/^\d+$/.test(sourceRunIdOverride)) {
+      throw new Error("restore_source_run_id must be a numeric run ID.");
+    }
+
+    const [owner, repo] = sourceRepository.split("/");
+    try {
+      const runResponse = await sourceApi.rest.actions.getWorkflowRun({
+        owner, repo, run_id: Number(sourceRunIdOverride)
+      });
+      const run = runResponse.data;
+      if (run.path !== workflowPath ||
+          run.head_branch !== String(process.env.TARGET_BRANCH || "") ||
+          run.status !== "completed" ||
+          run.conclusion !== "success") {
+        throw new Error(
+          "Requested source run " + sourceRunIdOverride +
+          " is not a completed successful run for the configured workflow and target branch."
+        );
+      }
+
+      const attempt = Number(run.run_attempt || 1);
+      const expectedName = "linux-remote-workspace-" + runnerId + "-" +
+        sourceRunIdOverride + "-" + attempt;
+      const artifactResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
+        owner, repo, run_id: Number(sourceRunIdOverride), per_page: 100
+      });
+      const artifact = artifactResponse.data.artifacts.find(item =>
+        item.name === expectedName && item.expired !== true
+      );
+      if (!artifact) {
+        throw new Error(
+          "Requested source run " + sourceRunIdOverride +
+          " has no unexpired runner artifact named " + expectedName + "."
+        );
+      }
+
+      candidates.push({
+        repository: sourceRepository,
+        run_id: String(run.id),
+        artifact_id: String(artifact.id),
+        artifact_name: artifact.name,
+        artifact_created_at: artifact.created_at,
+        run_number: String(run.run_number),
+        run_attempt: String(attempt),
+        head_sha: run.head_sha || "",
+        head_branch: run.head_branch || "",
+        selection_reason: "explicit one-time source run override"
+      });
+      seenArtifacts.add(String(artifact.id));
+      core.notice(
+        "Using explicitly requested successful source run #" + run.run_number +
+        " from " + sourceRepository + " for this dispatch."
+      );
+    } catch (error) {
+      if (isPermissionError(error)) throw describeSourceFailure(error);
+      throw new Error(
+        "Could not validate requested source run " + sourceRunIdOverride +
+        " in " + sourceRepository + ": " + (error.message || String(error)) +
+        ". Refusing to fall back to another repository or snapshot."
+      );
+    }
+  }
+
   async function addPinned() {
     if (!["pinned", "pinned_then_latest"].includes(mode)) return;
     const [owner, repo] = sourceRepository.split("/");
@@ -91,11 +197,69 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       });
       seenArtifacts.add(String(artifact.id));
     } catch (error) {
+      if (isPermissionError(error)) throw describeSourceFailure(error);
       core.warning("Could not validate pinned recovery artifact: " + (error.message || String(error)));
     }
   }
 
+  async function addPredecessorArtifact() {
+    const predecessorRunId = String(process.env.PREDECESSOR_RUN_ID || "");
+    const predecessorArtifactId = String(process.env.PREDECESSOR_ARTIFACT_ID || "");
+    const predecessorArtifactName = String(process.env.PREDECESSOR_ARTIFACT_NAME || "");
+    if (mode === "pinned" || !/^\d+$/.test(predecessorRunId) ||
+        !/^\d+$/.test(predecessorArtifactId) || !predecessorArtifactName) return;
+
+    const [owner, repo] = currentRepository.split("/");
+    try {
+      const runResponse = await github.rest.actions.getWorkflowRun({
+        owner, repo, run_id: Number(predecessorRunId)
+      });
+      const run = runResponse.data;
+      const attempt = Number(run.run_attempt || 1);
+      const expectedName = "linux-remote-workspace-" + runnerId + "-" +
+        predecessorRunId + "-" + attempt;
+      if (run.path !== workflowPath ||
+          run.head_branch !== process.env.TARGET_BRANCH ||
+          predecessorArtifactName !== expectedName) {
+        core.warning("Predecessor artifact metadata does not match this runner workflow/branch.");
+        return;
+      }
+      const artifactResponse = await github.rest.actions.listWorkflowRunArtifacts({
+        owner, repo, run_id: Number(predecessorRunId), per_page: 100
+      });
+      const artifact = artifactResponse.data.artifacts.find(item =>
+        String(item.id) === predecessorArtifactId &&
+        item.name === expectedName &&
+        item.expired !== true
+      );
+      if (!artifact) {
+        core.warning("The handoff predecessor artifact disappeared or expired before restore selection.");
+        return;
+      }
+      candidates.push({
+        repository: currentRepository,
+        run_id: String(run.id),
+        artifact_id: String(artifact.id),
+        artifact_name: artifact.name,
+        artifact_created_at: artifact.created_at,
+        run_number: String(run.run_number),
+        run_attempt: String(attempt),
+        head_sha: run.head_sha || "",
+        head_branch: run.head_branch || "",
+        selection_reason: "predecessor artifact uploaded for handoff"
+      });
+      seenArtifacts.add(String(artifact.id));
+      core.notice("Prioritizing uploaded predecessor artifact " + artifact.name +
+        " before older completed snapshots.");
+    } catch (error) {
+      core.warning("Could not revalidate the uploaded predecessor artifact: " +
+        (error.message || String(error)));
+    }
+  }
+
+  await addExplicitSourceRunOverride();
   await addPinned();
+  await addPredecessorArtifact();
 
   if (mode !== "pinned") {
     const rolling = [];
@@ -104,17 +268,22 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       let runs;
       try {
         runs = await entry.api.rest.actions.listWorkflowRuns({
-          owner, repo, workflow_id: "arch-remote.yml",
+          owner, repo, workflow_id: workflowId,
           branch: process.env.TARGET_BRANCH, status: "completed",
           sort: "created", direction: "desc", per_page: 100
         });
       } catch (error) {
+        if (entry.name === sourceRepository && entry.name !== currentRepository) {
+          throw describeSourceFailure(error);
+        }
         core.warning("Could not list workflow runs in " + entry.name + ": " + (error.message || String(error)));
         continue;
       }
       for (const run of runs.data.workflow_runs) {
         if (String(run.id) === String(context.runId) ||
-            run.path !== ".github/workflows/arch-remote.yml" ||
+            run.path !== workflowPath ||
+            (process.env.TARGET_BRANCH && run.head_branch &&
+              run.head_branch !== process.env.TARGET_BRANCH) ||
             run.status !== "completed" || run.conclusion !== "success") continue;
         if (driveRestored && (Number(run.id) < driveRunId ||
             (Number(run.id) === driveRunId && !driveRestoreIncomplete))) continue;
@@ -126,6 +295,9 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
             owner, repo, run_id: run.id, per_page: 100
           });
         } catch (error) {
+          if (entry.name === sourceRepository && entry.name !== currentRepository) {
+            throw describeSourceFailure(error);
+          }
           core.warning("Could not list artifacts for " + entry.name + " run #" +
             run.run_number + ": " + (error.message || String(error)));
           continue;
