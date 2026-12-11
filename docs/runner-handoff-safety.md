@@ -56,3 +56,28 @@ With all four variables unset, the workflow keeps the original global concurrenc
 uses the original sequential post-artifact dispatch, and snapshots/restores the full Hermes
 home including legacy `hermes-agent` content. In-place restore and snapshot integrity
 checks remain active because they are data-safety fixes, not optional features.
+
+## Warm successor handoff
+
+When both `RUNNER_ENABLE_OVERLAP=true` and `RUNNER_ENABLE_EARLY_HANDOFF=true`
+are enabled (within the canary/production scope gate), the active runner dispatches
+its successor before the rotation deadline. The default preparation lead is 900
+seconds (15 minutes), configurable with `RUNNER_HANDOFF_LEAD_SECONDS` in the
+60–1,800 second range. The successor performs host, container, toolchain, Tailscale
+and SSH preparation while the predecessor remains the only workspace writer.
+
+The successor's restore gate runs after environment preparation. It waits up to
+`RUNNER_HANDOFF_GATE_TIMEOUT_SECONDS` (default 1,800 seconds) for the exact artifact
+whose name is scoped to the declared predecessor run ID. The predecessor only
+publishes that artifact after writer quiescing, snapshot validation and artifact
+upload. The successor restores only after that artifact is visible and revalidated.
+
+A completed predecessor without its exact artifact is a hard no-go: the successor
+does not fall back to a generic latest/older snapshot, restore, start session
+services, or take ownership. A gate timeout has the same no-go behavior. The owner
+must inspect the predecessor and manually recover/restart the chain; the old
+workspace and last known-good snapshots are not automatically deleted or replaced.
+
+The warm successor is intentionally isolated from the live workspace until restore.
+Do not add workspace mounts or start workspace-writing agents before the predecessor
+artifact gate and restore/verification steps.
