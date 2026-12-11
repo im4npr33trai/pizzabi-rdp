@@ -155,27 +155,17 @@ class MaintenanceWindowTests(unittest.TestCase):
         self.assertIn("Calculated rotation deadline:", maintain)
         self.assertIn('date -u -d "@$ROTATION_DEADLINE_EPOCH"', maintain)
 
-    def test_experimental_flags_remain_disabled_in_default_path(self):
+    def test_handoff_flags_are_loaded_from_persistence_config(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        for name in (
-            "RUNNER_ENABLE_OVERLAP",
-            "RUNNER_ENABLE_EARLY_HANDOFF",
-        ):
-            self.assertIn(
-                name + ": ${{ (startsWith(github.ref, 'refs/heads/canary/') || "
-                "vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars." + name +
-                " == 'true' || 'false' }}",
-                workflow,
-            )
-        # The Hermes exclusion no longer comes from a repository variable. It is
-        # read from the persistence profile and defaults to disabled when the
-        # feature key is absent.
-        self.assertNotIn("vars.RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
-        self.assertIn(
-            'hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)',
-            workflow,
-        )
-
+        self.assertIn('"runner_enable_production_features"', workflow)
+        self.assertIn('"runner_enable_overlap"', workflow)
+        self.assertIn('"runner_enable_early_handoff"', workflow)
+        self.assertNotIn("vars.RUNNER_ENABLE_PRODUCTION_FEATURES", workflow)
+        self.assertNotIn("vars.RUNNER_ENABLE_OVERLAP", workflow)
+        self.assertNotIn("vars.RUNNER_ENABLE_EARLY_HANDOFF", workflow)
+        self.assertIn("RUNNER_ENABLE_PRODUCTION_FEATURES=", workflow)
+        self.assertIn("RUNNER_ENABLE_OVERLAP=", workflow)
+        self.assertIn("RUNNER_ENABLE_EARLY_HANDOFF=", workflow)
     def test_successor_dispatch_still_requires_continue_runner(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         dispatch = workflow[workflow.index("Start Next Remote Runner Session"):]
