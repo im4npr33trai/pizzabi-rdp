@@ -681,7 +681,7 @@ jobs:
 
             herdr integration status || true
 
-            echo "Herdr integrations installed; start it once from the SSH shell."
+            echo "Herdr integrations installed; the runner starts the headless server after restore."
           REMOTE_SETUP
 
           log "Installing Hermes Agent for the remote user..."
@@ -1464,8 +1464,8 @@ jobs:
           echo "Workspace:    /workspace"
           echo "Agent proxies: rproxy.sh + codex-nvidia-proxy (auto-started)"
           echo "Bash state:    .bashrc + .bash_history (persisted)"
-          echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
-          echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
+          echo "Herdr:        headless server auto-started; run 'herdr' in SSH to attach/resume"
+          echo "Herdr server lifecycle is managed by runner startup and snapshot shutdown steps."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
           echo "Codex data/config: /home/remote/.codex (full data/session/auth snapshot)"
           echo "Claude config: /home/remote/.claude (full data/session/auth snapshot)"
