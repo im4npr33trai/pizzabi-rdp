@@ -38,7 +38,7 @@ class FeatureFlagTests(unittest.TestCase):
         self.assertIn("RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
         self.assertNotIn("vars.RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
         self.assertIn(
-            'hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)',
+            'hermes_checkout_exclusion = feature_values["hermes_checkout_exclusion"]',
             workflow,
         )
         self.assertIn(
