@@ -109,6 +109,16 @@ class MaintenanceWindowTests(unittest.TestCase):
             workflow.index("Start Headless Ubuntu 24.04 Container"),
         )
 
+    def test_warm_successor_default_lead_is_fifteen_minutes(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn(
+            "HANDOFF_LEAD_SECONDS: ${{ vars.RUNNER_HANDOFF_LEAD_SECONDS || '900' }}",
+            workflow,
+        )
+        maintain = extract_step_run("Maintain Remote Linux Session")
+        self.assertIn('HANDOFF_LEAD_SECONDS="${HANDOFF_LEAD_SECONDS:-900}"', maintain)
+        self.assertIn("default: 900s; tune to measured environment startup time", maintain)
+
     def test_dispatch_input_defaults_to_340(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(
