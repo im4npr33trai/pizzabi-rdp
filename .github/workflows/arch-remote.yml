@@ -29,10 +29,10 @@ permissions:
   contents: read
   actions: write
 
-# With overlap disabled, preserve the last-known-good global queue.
-# Only explicit overlap opt-in gives declared successors predecessor-scoped groups.
+# GitHub evaluates concurrency before checkout, so it cannot read the JSON profile here.
+# Use predecessor-scoped groups; the API session guard rejects independent/manual overlaps.
 concurrency:
-  group: ${{ ((startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true') && format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') || 'ubuntu-remote-session' }}
+  group: ${{ format('ubuntu-remote-session-{0}-{1}', github.ref_name, inputs.predecessor_run_id || 'manual') }}
   cancel-in-progress: false
 
 jobs:
@@ -40,10 +40,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      # Repository feature variables are honored on canary/* branches. Production
-      # remains on the known-good path until its separate owner-controlled gate is enabled.
-      RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
-      RUNNER_ENABLE_EARLY_HANDOFF: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_EARLY_HANDOFF == 'true' || 'false' }}
       RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
 
     steps:
@@ -90,9 +86,25 @@ jobs:
               raise SystemExit("Unsupported runner persistence config schema_version")
 
           features = config.get("features", {})
-          hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)
-          if not isinstance(hermes_checkout_exclusion, bool):
-              raise SystemExit("features.hermes_checkout_exclusion must be true or false")
+          feature_keys = (
+              "runner_enable_production_features",
+              "runner_enable_overlap",
+              "runner_enable_early_handoff",
+              "hermes_checkout_exclusion",
+          )
+          feature_values = {key: features.get(key, False) for key in feature_keys}
+          for key, value in feature_values.items():
+              if not isinstance(value, bool):
+                  raise SystemExit(f"features.{key} must be true or false")
+
+          # Production overlap is an explicit config opt-in. Early handoff cannot
+          # run unless overlap is also enabled; otherwise preserve sequential mode.
+          production_features_enabled = feature_values["runner_enable_production_features"]
+          overlap_enabled = production_features_enabled and feature_values["runner_enable_overlap"]
+          early_handoff_enabled = (
+              overlap_enabled and feature_values["runner_enable_early_handoff"]
+          )
+          hermes_checkout_exclusion = feature_values["hermes_checkout_exclusion"]
 
           runner_id = str(config["runner"]["id"])
           if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", runner_id):
@@ -156,12 +168,18 @@ jobs:
               "source_artifact_id": artifact_id,
               "source_artifact_name": artifact_name,
               "source_workflow_path": workflow_path,
+              "runner_enable_production_features": str(production_features_enabled).lower(),
+              "runner_enable_overlap": str(overlap_enabled).lower(),
+              "runner_enable_early_handoff": str(early_handoff_enabled).lower(),
               "hermes_checkout_exclusion": str(hermes_checkout_exclusion).lower()
           }
           for key, value in values.items():
               print(f"{key}={value}")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
               env_file.write(
+                  f"RUNNER_ENABLE_PRODUCTION_FEATURES={str(production_features_enabled).lower()}\n"
+                  f"RUNNER_ENABLE_OVERLAP={str(overlap_enabled).lower()}\n"
+                  f"RUNNER_ENABLE_EARLY_HANDOFF={str(early_handoff_enabled).lower()}\n"
                   f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\n"
               )
           PY
