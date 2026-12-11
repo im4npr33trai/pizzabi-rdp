@@ -1506,7 +1506,7 @@ jobs:
           if ! [[ "$HANDOFF_LEAD_SECONDS" =~ ^[0-9]+$ ]] ||
              (( HANDOFF_LEAD_SECONDS < 60 || HANDOFF_LEAD_SECONDS > 1800 )); then
             echo "::warning::Invalid RUNNER_HANDOFF_LEAD_SECONDS; using measured default 900s."
-            HANDOFF_LEAD_SECONDS=360
+            HANDOFF_LEAD_SECONDS=900
           fi
           HANDOFF_DISPATCHED=false
 
