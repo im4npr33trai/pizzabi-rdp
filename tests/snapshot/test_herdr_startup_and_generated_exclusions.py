@@ -148,14 +148,19 @@ class GeneratedOutputExclusionTests(unittest.TestCase):
         self.assertFalse(any("/target/" in name for name in names), names)
 
     def test_cleanup_step_does_not_delete_cargo_target_directories(self):
-        cleanup = extract_step_run("Cleanup Generated Workspace and Cargo Build Caches")
-        functions = cleanup.split("cleanup_project_outputs() {")[1:]
-        self.assertEqual(len(functions), 2, "both container and fallback cleanup paths expected")
-        for body in functions:
-            function_lines = body.splitlines()
-            closing = next((index for index, line in enumerate(function_lines) if line.strip() == "}"), None)
+        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+        starts = [
+            index for index, line in enumerate(lines)
+            if line.strip() == "cleanup_project_outputs() {"
+        ]
+        self.assertEqual(len(starts), 2, "both container and fallback cleanup paths expected")
+        for start in starts:
+            closing = next(
+                (index for index in range(start + 1, len(lines)) if lines[index].strip() == "}"),
+                None,
+            )
             self.assertIsNotNone(closing, "cleanup function closing brace not found")
-            function_body = "\n".join(function_lines[:closing])
+            function_body = "\\n".join(lines[start + 1:closing])
             self.assertNotIn("-name target", function_body)
 
     def test_herdr_server_starts_after_restore_and_proxy_setup(self):
