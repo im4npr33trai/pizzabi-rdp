@@ -150,6 +150,7 @@ function setEnvironment({
   predecessorRunId = "",
   predecessorArtifactId = "",
   predecessorArtifactName = "",
+  restoreSourceRunIdOverride = "",
 } = {}) {
   process.env.RESTORE_MODE = mode;
   process.env.RUNNER_ID = runnerId;
@@ -167,6 +168,7 @@ function setEnvironment({
   process.env.PREDECESSOR_RUN_ID = predecessorRunId;
   process.env.PREDECESSOR_ARTIFACT_ID = predecessorArtifactId;
   process.env.PREDECESSOR_ARTIFACT_NAME = predecessorArtifactName;
+  process.env.RESTORE_SOURCE_RUN_ID_OVERRIDE = restoreSourceRunIdOverride;
   if (workflowPath) process.env.RUNNER_WORKFLOW_PATH = workflowPath;
   else delete process.env.RUNNER_WORKFLOW_PATH;
 }
@@ -184,6 +186,7 @@ async function runSelector({
   predecessorRunId = "",
   predecessorArtifactId = "",
   predecessorArtifactName = "",
+  restoreSourceRunIdOverride = "",
   includeSourceClient = true,
 } = {}) {
   setEnvironment({
@@ -198,6 +201,7 @@ async function runSelector({
     predecessorRunId,
     predecessorArtifactId,
     predecessorArtifactName,
+    restoreSourceRunIdOverride,
   });
   const outputs = {};
   const notices = [];
@@ -546,6 +550,74 @@ function expectError(result, pattern) {
       result.candidates.slice(1).map((item) => item.run_id),
       ["125", "120"]
     );
+  }
+
+
+  {
+    // A one-time source run override must select the exact successful artifact
+    // from the configured secondary repository ahead of newer local candidates.
+    const sourceRun = makeRun({
+      id: 48519548145,
+      runNumber: 79,
+      createdAt: "2026-12-10T15:45:05Z",
+    });
+    const expectedName =
+      "linux-remote-workspace-" + RUNNER_ID + "-48519548145-1";
+    const world = makeWorld({
+      currentRuns: [makeRun({ id: 130 })],
+      sourceRuns: [sourceRun],
+      sourceArtifacts: {
+        "48519548145": [makeArtifact({
+          id: 16421754152,
+          runId: 48519548145,
+          name: expectedName,
+          createdAt: "2026-12-10T15:45:05Z",
+        })],
+      },
+    });
+    const result = await runSelector({
+      world,
+      restoreSourceRunIdOverride: "48519548145",
+    });
+    expectNoError(result);
+    assert.equal(result.candidates[0].repository, SOURCE_REPOSITORY);
+    assert.equal(result.candidates[0].run_id, "48519548145");
+    assert.equal(result.candidates[0].artifact_id, "16421754152");
+    assert.equal(result.candidates[0].artifact_name, expectedName);
+    assert.equal(
+      result.candidates[0].selection_reason,
+      "explicit one-time source run override"
+    );
+    assert.ok(
+      world.sourceApi.calls.some(([method, params]) =>
+        method === "getWorkflowRun" && params.run_id === 48519548145
+      )
+    );
+  }
+
+  {
+    // A cancelled/failed explicit source run must fail closed; it must not
+    // silently fall back to an older artifact from either repository.
+    const failedRun = makeRun({
+      id: 48519548145,
+      runNumber: 79,
+      conclusion: "cancelled",
+    });
+    const world = makeWorld({
+      currentRuns: [makeRun({ id: 130 })],
+      sourceRuns: [failedRun],
+      sourceArtifacts: {
+        "48519548145": [makeArtifact({
+          id: 16421754152,
+          runId: 48519548145,
+        })],
+      },
+    });
+    const result = await runSelector({
+      world,
+      restoreSourceRunIdOverride: "48519548145",
+    });
+    expectError(result, /not a completed successful run/);
   }
 
   process.stdout.write("Artifact selector regression tests passed.\n");

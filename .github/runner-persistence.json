@@ -22,5 +22,8 @@
     "latest_pointer": "latest.json",
     "retention_count": 2,
     "enabled": false
+  },
+  "features": {
+    "hermes_checkout_exclusion": true
   }
 }
