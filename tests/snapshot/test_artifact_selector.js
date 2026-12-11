@@ -62,7 +62,7 @@ function makeArtifact({
   };
 }
 
-function createApi({ repository, runs = [], artifacts = {}, failures = {} }) {
+function createApi({ repository, runs = [], artifacts = {}, jobs = {}, failures = {} }) {
   const calls = [];
   const findRun = (id) => runs.find((run) => String(run.id) === String(id));
   return {
@@ -87,6 +87,11 @@ function createApi({ repository, runs = [], artifacts = {}, failures = {} }) {
           if (failures.listWorkflowRunArtifacts) throw failures.listWorkflowRunArtifacts;
           return { data: { artifacts: artifacts[String(params.run_id)] || [] } };
         },
+        async listJobsForWorkflowRun(params) {
+          calls.push(["listJobsForWorkflowRun", params]);
+          if (failures.listJobsForWorkflowRun) throw failures.listJobsForWorkflowRun;
+          return { data: { jobs: jobs[String(params.run_id)] || [] } };
+        },
       },
     },
   };
@@ -97,6 +102,8 @@ function makeWorld({
   sourceRuns,
   currentArtifacts = {},
   sourceArtifacts,
+  currentJobs = {},
+  sourceJobs = {},
   currentFailures = {},
   sourceFailures = {},
 } = {}) {
@@ -127,12 +134,14 @@ function makeWorld({
       repository: CURRENT_REPOSITORY,
       runs: currentRuns,
       artifacts: { ...defaultCurrentArtifacts, ...currentArtifacts },
+      jobs: currentJobs,
       failures: currentFailures,
     }),
     sourceApi: createApi({
       repository: SOURCE_REPOSITORY,
       runs: rollingSourceRuns,
       artifacts: { ...defaultSourceArtifacts, ...sourceArtifacts },
+      jobs: sourceJobs,
       failures: sourceFailures,
     }),
   };
@@ -596,28 +605,52 @@ function expectError(result, pattern) {
   }
 
   {
-    // A cancelled/failed explicit source run must fail closed; it must not
-    // silently fall back to an older artifact from either repository.
-    const failedRun = makeRun({
+    // A cancelled explicit source is eligible only when both publication steps
+    // succeeded; the explicit one-time override must not add fallback snapshots.
+    const cancelledRun = makeRun({
       id: 48519548145,
       runNumber: 79,
       conclusion: "cancelled",
     });
     const world = makeWorld({
       currentRuns: [makeRun({ id: 130 })],
-      sourceRuns: [failedRun],
+      sourceRuns: [cancelledRun],
       sourceArtifacts: {
-        "48519548145": [makeArtifact({
-          id: 16421754152,
-          runId: 48519548145,
-        })],
+        "48519548145": [makeArtifact({ id: 16421754152, runId: 48519548145 })],
+      },
+      sourceJobs: {
+        "48519548145": [{ steps: [
+          { name: "Create Workspace Snapshot", conclusion: "success" },
+          { name: "Upload Workspace Artifact", conclusion: "success" },
+        ] }],
       },
     });
     const result = await runSelector({
       world,
       restoreSourceRunIdOverride: "48519548145",
     });
-    expectError(result, /not a completed successful run/);
+    expectNoError(result);
+    assert.deepEqual(result.candidates.map((item) => item.run_id), ["48519548145"]);
+    assert.ok(world.sourceApi.calls.some(([method]) => method === "listJobsForWorkflowRun"));
+
+    const unsafeWorld = makeWorld({
+      currentRuns: [makeRun({ id: 130 })],
+      sourceRuns: [cancelledRun],
+      sourceArtifacts: {
+        "48519548145": [makeArtifact({ id: 16421754152, runId: 48519548145 })],
+      },
+      sourceJobs: {
+        "48519548145": [{ steps: [
+          { name: "Create Workspace Snapshot", conclusion: "success" },
+          { name: "Upload Workspace Artifact", conclusion: "skipped" },
+        ] }],
+      },
+    });
+    const unsafe = await runSelector({
+      world: unsafeWorld,
+      restoreSourceRunIdOverride: "48519548145",
+    });
+    expectError(unsafe, /did not complete both snapshot creation and artifact upload/);
   }
 
   process.stdout.write("Artifact selector regression tests passed.\n");
