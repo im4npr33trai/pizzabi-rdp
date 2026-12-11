@@ -19,9 +19,7 @@ class FeatureFlagTests(unittest.TestCase):
         self.assertIs(features["runner_enable_early_handoff"], True)
 
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn('features.get("runner_enable_production_features", False)', workflow)
-        self.assertIn('features.get("runner_enable_overlap", False)', workflow)
-        self.assertIn('features.get("runner_enable_early_handoff", False)', workflow)
+        self.assertIn("feature_values = {key: features.get(key, False) for key in feature_keys}", workflow)
         self.assertIn('RUNNER_ENABLE_OVERLAP={str(overlap_enabled).lower()}', workflow)
         self.assertIn('RUNNER_ENABLE_EARLY_HANDOFF={str(early_handoff_enabled).lower()}', workflow)
 
