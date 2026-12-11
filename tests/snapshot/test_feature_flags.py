@@ -1,22 +1,36 @@
 #!/usr/bin/env python3
 """Static safety tests for default-off runner feature flags and legacy queue behaviour."""
 from pathlib import Path
+import json
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/arch-remote.yml"
 RESTORE = ROOT / ".github/scripts/restore-snapshot.sh"
 EXCLUSIONS = ROOT / ".github/scripts/snapshot-exclusions.txt"
+CONFIG = ROOT / ".github/runner-persistence.json"
 
 class FeatureFlagTests(unittest.TestCase):
-    def test_experimental_flags_default_off_and_are_canary_scoped(self):
+    def test_warm_handoff_flags_are_enabled_in_json_and_read_by_workflow(self):
+        config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        features = config["features"]
+        self.assertIs(features["runner_enable_production_features"], True)
+        self.assertIs(features["runner_enable_overlap"], True)
+        self.assertIs(features["runner_enable_early_handoff"], True)
+
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        for name in ("RUNNER_ENABLE_OVERLAP", "RUNNER_ENABLE_EARLY_HANDOFF"):
-            self.assertIn(name, workflow)
-            self.assertIn("vars." + name + " == 'true'", workflow)
-            self.assertIn("|| 'false' }}", workflow)
-        self.assertIn("RUNNER_ENABLE_PRODUCTION_FEATURES == 'true'", workflow)
-        self.assertIn("startsWith(github.ref, 'refs/heads/canary/')", workflow)
+        self.assertIn('features.get("runner_enable_production_features", False)', workflow)
+        self.assertIn('features.get("runner_enable_overlap", False)', workflow)
+        self.assertIn('features.get("runner_enable_early_handoff", False)', workflow)
+        self.assertIn('RUNNER_ENABLE_OVERLAP={str(overlap_enabled).lower()}', workflow)
+        self.assertIn('RUNNER_ENABLE_EARLY_HANDOFF={str(early_handoff_enabled).lower()}', workflow)
+
+    def test_concurrency_groups_are_predecessor_scoped_and_guard_controls_overlap(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        guard = (ROOT / ".github/scripts/runner-handoff.js").read_text(encoding="utf-8")
+        self.assertIn("inputs.predecessor_run_id || 'manual'", workflow)
+        self.assertIn("overlapEnabled && predecessor ? active.filter", guard)
+        self.assertIn("const allowedParent = overlapEnabled ?", guard)
 
     def test_hermes_exclusion_flag_is_read_from_the_persistence_config(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -36,7 +50,7 @@ class FeatureFlagTests(unittest.TestCase):
 
     def test_default_path_keeps_global_queue_and_sequential_dispatch(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("|| 'ubuntu-remote-session' }}", workflow)
+        self.assertIn("inputs.predecessor_run_id || 'manual'", workflow)
         self.assertIn("Start Next Remote Runner Session (serialized fallback)", workflow)
         self.assertIn("env.RUNNER_ENABLE_EARLY_HANDOFF != 'true' || env.RUNNER_ENABLE_OVERLAP != 'true'", workflow)
         maintain = workflow[workflow.index("      - name: Maintain Remote Linux Session"):
