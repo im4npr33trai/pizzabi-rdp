@@ -348,7 +348,7 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
         ]
         self.assertEqual(
             self.env_file.read_bytes(),
-            ("\\n".join(entries) + "\\n").encode(),
+            ("\n".join(entries) + "\n").encode(),
             "each validated feature must be exported as one terminated environment entry",
         )
         self.assertEqual(self.env_file.read_text(encoding="utf-8").splitlines(), entries)
@@ -357,7 +357,7 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
             self.assertEqual(separator, "=")
             self.assertTrue(key.startswith("RUNNER_ENABLE_"))
             self.assertIn(value, ("true", "false"))
-            self.assertNotIn("\\n", value)
+            self.assertNotIn("\n", value)
 
     def test_diagnostic_reports_the_configured_value(self):
         completed = self.run_step({"hermes_checkout_exclusion": True})
