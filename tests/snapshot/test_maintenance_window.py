@@ -117,6 +117,8 @@ class MaintenanceWindowTests(unittest.TestCase):
         )
         maintain = extract_step_run("Maintain Remote Linux Session")
         self.assertIn('HANDOFF_LEAD_SECONDS="${HANDOFF_LEAD_SECONDS:-900}"', maintain)
+        self.assertIn("using measured default 900s.", maintain)
+        self.assertIn("HANDOFF_LEAD_SECONDS=900", maintain)
         self.assertIn("default: 900s; tune to measured environment startup time", maintain)
 
     def test_dispatch_input_defaults_to_340(self):
