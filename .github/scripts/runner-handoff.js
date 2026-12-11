@@ -62,7 +62,7 @@ async function guardRunnerSession({
   );
 
   const successorMarker = "Pizzabi handoff from " + predecessor;
-  const activeSuccessors = predecessor ? active.filter((run) =>
+  const activeSuccessors = overlapEnabled && predecessor ? active.filter((run) =>
     run.display_title === successorMarker || run.run_name === successorMarker
   ) : [];
   const successorIds = new Set(activeSuccessors.map((run) => String(run.id)));
@@ -77,9 +77,10 @@ async function guardRunnerSession({
   const duplicateLoser = predecessor && electedSuccessorId !== String(context.runId);
 
   const conflicts = active.filter((run) =>
-    String(run.id) !== predecessor && !successorIds.has(String(run.id))
+    (!overlapEnabled || String(run.id) !== predecessor) &&
+    !successorIds.has(String(run.id))
   );
-  const allowedParent = active.find((run) => String(run.id) === predecessor);
+  const allowedParent = overlapEnabled ? active.find((run) => String(run.id) === predecessor) : undefined;
   const currentTime = now();
   const staleConflicts = conflicts.filter((run) => {
     const timestamp = Date.parse(run.run_started_at || run.created_at || run.updated_at || "");
@@ -142,13 +143,18 @@ async function guardRunnerSession({
   };
 }
 
-function findPredecessorArtifact(artifacts, runnerId, runId) {
+function findPredecessorArtifact(artifacts, runnerId, runId, runAttempt = "") {
   const prefix = ARTIFACT_PREFIX + runnerId + "-" + runId + "-";
+  const expectedName = /^\d+$/.test(String(runAttempt || ""))
+    ? prefix + String(runAttempt)
+    : "";
   return artifacts.find((artifact) =>
     artifact && !artifact.expired &&
     typeof artifact.name === "string" &&
-    artifact.name.startsWith(prefix) &&
-    /^\d+$/.test(artifact.name.slice(prefix.length))
+    (expectedName
+      ? artifact.name === expectedName
+      : artifact.name.startsWith(prefix) &&
+        /^\d+$/.test(artifact.name.slice(prefix.length)))
   );
 }
 
@@ -233,7 +239,7 @@ async function waitForPredecessor({
     } catch (error) {
       warn(core, "Could not list predecessor artifacts yet: " + error.message);
     }
-    const artifact = findPredecessorArtifact(artifacts, runnerId, predecessor);
+    const artifact = findPredecessorArtifact(artifacts, runnerId, predecessor, run.run_attempt);
     if (artifact) {
       const sessionEndedAt = await previousSessionEnd(github, owner, repo, predecessor, core);
       const gateOpenedAt = new Date(now()).toISOString();
@@ -255,19 +261,23 @@ async function waitForPredecessor({
     if (run.status === "completed") {
       const failed = run.conclusion !== "success";
       const reason = failed
-        ? "predecessor_failed_without_snapshot_fallback"
-        : "predecessor_completed_without_snapshot_fallback";
+        ? "predecessor_failed_without_snapshot"
+        : "predecessor_completed_without_snapshot";
       const gateOpenedAt = new Date(now()).toISOString();
-      output(core, "proceed", true);
+      output(core, "proceed", false);
       output(core, "reason", reason);
       output(core, "artifact_id", "");
       output(core, "artifact_name", "");
       output(core, "gate_opened_at", gateOpenedAt);
       output(core, "predecessor_session_ended_at", "");
-      warn(core, "Predecessor " + predecessor + " concluded " +
-        (run.conclusion || "without a conclusion") +
-        " without its own snapshot. Opening gate; existing latest-artifact selection and fallback will recover state.");
-      return { proceed: true, reason, gateOpenedAt, predecessorSessionEndedAt: "" };
+      const message = "HANDOFF NOT STARTED: predecessor " + predecessor +
+        " completed (" + (run.conclusion || "unknown conclusion") +
+        ") without its exact runner snapshot artifact. This successor will not restore an older/latest " +
+        "snapshot, start session services, or take over. Verify the predecessor run and manually restart " +
+        "the chain only after its state is safe.";
+      warn(core, message);
+      await recordNoOp(core, "RUNNER HANDOFF NOT STARTED", message);
+      return { proceed: false, reason, gateOpenedAt, predecessorSessionEndedAt: "" };
     }
 
     const current = now();

@@ -1,13 +1,14 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { guardRunnerSession, waitForPredecessor, getWorkflowPath, getWorkflowId } = require("../../.github/scripts/runner-handoff");
+const { guardRunnerSession, waitForPredecessor, findPredecessorArtifact, getWorkflowPath, getWorkflowId } = require("../../.github/scripts/runner-handoff");
 const { dispatchNextRunner } = require("../../.github/scripts/dispatch-next-runner");
 
 const context = { repo: { owner: "owner", repo: "repo" }, ref: "refs/heads/Singh", runId: 900 };
-const artifact = { id: 777, name: "linux-remote-workspace-pizzabi-remote-01-123-1", expired: false };
+const artifact = { id: 777, name: "linux-remote-workspace-pizzabi-remote-01-123-2", expired: false };
+const staleAttemptArtifact = { id: 776, name: "linux-remote-workspace-pizzabi-remote-01-123-1", expired: false };
 function githubFor(run, artifacts = []) {
   return { rest: { actions: {
-    getWorkflowRun: async () => ({ data: run }),
+    getWorkflowRun: async () => ({ data: { run_attempt: 2, ...run } }),
     listWorkflowRunArtifacts: async () => ({ data: { artifacts } }),
     listJobsForWorkflowRun: async () => ({ data: { jobs: [{ steps: [
       { name: "Maintain Remote Linux Session", completed_at: "2026-12-07T10:00:00Z" },
@@ -59,6 +60,16 @@ async function testWorkflowPathConfiguration() {
   delete process.env.RUNNER_WORKFLOW_PATH;
 }
 async function testGateOutcomes() {
+  assert.equal(
+    findPredecessorArtifact([staleAttemptArtifact, artifact], "pizzabi-remote-01", "123", 2),
+    artifact,
+    "the handoff must select the exact current predecessor attempt",
+  );
+  assert.equal(
+    findPredecessorArtifact([staleAttemptArtifact], "pizzabi-remote-01", "123", 2),
+    undefined,
+    "an earlier attempt must not satisfy the current predecessor gate",
+  );
   let output = {};
   const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {}, info() {} };
   const success = await waitForPredecessor({
@@ -90,16 +101,18 @@ async function testGateOutcomes() {
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 1750, sleep: async () => {},
   });
-  assert.equal(successfulWithoutArtifact.proceed, true);
-  assert.equal(successfulWithoutArtifact.reason, "predecessor_completed_without_snapshot_fallback");
+  assert.equal(successfulWithoutArtifact.proceed, false);
+  assert.equal(successfulWithoutArtifact.reason, "predecessor_completed_without_snapshot");
+  assert.equal(output.proceed, "false");
 
   const failed = await waitForPredecessor({
     github: githubFor({ id: 123, status: "completed", conclusion: "failure", path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 2000, sleep: async () => {},
   });
-  assert.equal(failed.proceed, true);
-  assert.equal(failed.reason, "predecessor_failed_without_snapshot_fallback");
+  assert.equal(failed.proceed, false);
+  assert.equal(failed.reason, "predecessor_failed_without_snapshot");
+  assert.equal(output.proceed, "false");
 
   output = {};
   const cancelled = await waitForPredecessor({
@@ -185,10 +198,17 @@ async function testConcurrencyGuard() {
   ] } });
   const child = await guardRunnerSession({
     github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(child.allowed, true);
   assert.equal(child.reason, "declared_predecessor_overlap");
+
+  const serializedChild = await guardRunnerSession({
+    github: api, context: contextFor(901), core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123", overlapEnabled: false, now: () => nowMs,
+  });
+  assert.equal(serializedChild.allowed, false);
+  assert.equal(serializedChild.reason, "independent_session_already_active");
 
   // Two simultaneous active successors are resolved by lowest numeric run ID.
   const siblingRuns = [
@@ -203,7 +223,7 @@ async function testConcurrencyGuard() {
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: siblingRuns } });
   const winner = await guardRunnerSession({
     github: api, context: contextFor(204), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(winner.allowed, true);
   assert.equal(winner.reason, "deterministic_duplicate_successor_winner");
@@ -212,7 +232,7 @@ async function testConcurrencyGuard() {
   visibleSummary = "";
   const loser = await guardRunnerSession({
     github: api, context: contextFor(205), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(loser.allowed, false);
   assert.equal(loser.reason, "duplicate_successor_not_elected");

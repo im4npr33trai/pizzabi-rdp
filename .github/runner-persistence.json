@@ -24,6 +24,9 @@
     "enabled": false
   },
   "features": {
+    "runner_enable_production_features": true,
+    "runner_enable_overlap": true,
+    "runner_enable_early_handoff": true,
     "hermes_checkout_exclusion": true
   }
 }
