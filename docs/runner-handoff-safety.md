@@ -40,23 +40,26 @@ state, start session services, or publish a snapshot.
 
 ## Feature rollout switches
 
-The experimental behaviours are opt-in and default to off:
+The overlap and early-handoff switches are controlled by
+`.github/runner-persistence.json` under `features`:
 
-- `RUNNER_ENABLE_OVERLAP=false`
-- `RUNNER_ENABLE_EARLY_HANDOFF=false`
-- `RUNNER_ENABLE_PRODUCTION_FEATURES=false` (additional production scope gate)
+- `runner_enable_production_features`
+- `runner_enable_overlap`
+- `runner_enable_early_handoff`
 
-The two overlap/early-handoff variables are honored on `canary/*` branches. On every
-other branch, they remain disabled unless the owner separately enables
-`RUNNER_ENABLE_PRODUCTION_FEATURES=true`. This prevents enabling a canary from
-changing the production runner on the runtime fork.
+All three must be boolean `true` to activate production warm handoff.
+Early handoff is automatically disabled unless overlap is also enabled.
+Missing keys default to `false`; invalid non-boolean values fail configuration
+loading before any session services or persistence writers start.
 
-With the overlap/early-handoff variables unset, the workflow keeps the original global
-concurrency group and uses the original sequential post-artifact dispatch. Hermes
-checkout exclusion is controlled separately by
-`features.hermes_checkout_exclusion` in `.github/runner-persistence.json`.
-In-place restore and snapshot integrity checks remain active because they are data-safety
-fixes, not optional features.
+GitHub evaluates workflow concurrency before checkout, so the concurrency group
+cannot read this JSON file. The workflow therefore uses predecessor-scoped groups
+for dispatch scheduling, while the API session guard reads the JSON-derived flags
+and rejects independent/manual overlaps unless the production overlap gate is on.
+When the flags are off, a declared predecessor cannot authorize concurrent access.
+
+Hermes checkout exclusion remains separately controlled by
+`features.hermes_checkout_exclusion`.
 
 ## Warm successor handoff
 
