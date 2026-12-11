@@ -681,7 +681,7 @@ jobs:
 
             herdr integration status || true
 
-            echo "Herdr integrations installed; start it once from the SSH shell."
+            echo "Herdr integrations installed; the runner starts the headless server after restore."
           REMOTE_SETUP
 
           log "Installing Hermes Agent for the remote user..."
@@ -1324,6 +1324,60 @@ jobs:
             done
           '
 
+      - name: Start Herdr Server
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -s <<'START_HERDR_SERVER'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          HERDR_BIN="$(command -v herdr)" || {
+            echo "Herdr CLI is not installed; cannot start the Herdr server."
+            exit 1
+          }
+
+          STATE_DIR="$HOME/.local/state/pizzabi-herdr"
+          RUN_DIR="$HOME/.local/run/pizzabi-herdr"
+          LOG_FILE="$STATE_DIR/server.log"
+          PID_FILE="$RUN_DIR/server.pid"
+          mkdir -p "$STATE_DIR" "$RUN_DIR"
+          chmod 700 "$STATE_DIR" "$RUN_DIR"
+
+          if herdr status server >/dev/null 2>&1; then
+            echo "Herdr server is already running; leaving the restored server untouched."
+            exit 0
+          fi
+
+          rm -f "$PID_FILE"
+          echo "Starting the Herdr headless server..."
+          cd "$HOME"
+          nohup "$HERDR_BIN" server >> "$LOG_FILE" 2>&1 </dev/null &
+          HERDR_PID="$!"
+          printf '%s\n' "$HERDR_PID" > "$PID_FILE"
+
+          HERDR_READY=false
+          for attempt in $(seq 1 30); do
+            if herdr status server >/dev/null 2>&1; then
+              HERDR_READY=true
+              break
+            fi
+            if ! kill -0 "$HERDR_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$HERDR_READY" != true ]; then
+            echo "Herdr server did not become ready. Recent log output:"
+            tail -80 "$LOG_FILE" 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "Herdr server is running (PID $HERDR_PID)."
+          herdr status server
+          START_HERDR_SERVER
+
       - name: Verify Development Environment and SSH
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
         env:
@@ -1410,8 +1464,8 @@ jobs:
           echo "Workspace:    /workspace"
           echo "Agent proxies: rproxy.sh + codex-nvidia-proxy (auto-started)"
           echo "Bash state:    .bashrc + .bash_history (persisted)"
-          echo "Herdr:        after SSH login, run 'herdr' once to attach/resume"
-          echo "Herdr is not auto-started from .bashrc (prevents nested Herdr shells)."
+          echo "Herdr:        headless server auto-started; run 'herdr' in SSH to attach/resume"
+          echo "Herdr server lifecycle is managed by runner startup and snapshot shutdown steps."
           echo "OpenCode data: /home/remote/.local/share/opencode (persisted)"
           echo "Codex data/config: /home/remote/.codex (full data/session/auth snapshot)"
           echo "Claude config: /home/remote/.claude (full data/session/auth snapshot)"
@@ -1647,10 +1701,9 @@ jobs:
             local root="$1"
             [ -d "$root" ] || return 0
 
-            echo "Removing regenerable Rust/Bun/Next.js outputs beneath $root"
+            echo "Removing regenerable JavaScript build outputs beneath $root; preserving Cargo target directories for live work."
             find "$root" -mindepth 1 -type d -name .git -prune -o \
               -type d \( \
-                -name target -o \
                 -name node_modules -o \
                 -name .next -o \
                 -name .turbo -o \
@@ -1707,7 +1760,7 @@ jobs:
               [ -d "$root" ] || return 0
               sudo find "$root" -mindepth 1 -type d -name .git -prune -o \
                 -type d \( \
-                  -name target -o -name node_modules -o -name .next -o \
+                  -name node_modules -o -name .next -o \
                   -name .turbo -o -name .vite -o -name dist -o -name build -o \
                   -name out -o -path '*/.vercel/output' \
                 \) -prune -print -exec rm -rf -- {} +
@@ -1848,7 +1901,10 @@ jobs:
                  [ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
-            if [ "$name" = "opencode-data" ]; then stage_attempts=5; fi
+            if [ "$name" = "opencode-data" ]; then
+              stage_attempts=5
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/opencode-data-exclusions.txt"
+            fi
             mapfile -t TAR_EXCLUDES < <(
               python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
                 --exclusions "$exclusions_file" --component "$name" --print-tar-args
