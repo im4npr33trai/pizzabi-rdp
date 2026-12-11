@@ -13,6 +13,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   const currentRepository = context.repo.owner + "/" + context.repo.repo;
   const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
   const sourceApi = sourceRepository === currentRepository ? github : sourceGithub;
+  const sourceRunIdOverride = String(process.env.RESTORE_SOURCE_RUN_ID_OVERRIDE || "").trim();
 
   function hasActionsApi(client) {
     return Boolean(
@@ -95,6 +96,71 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
 
   const candidates = [];
   const seenArtifacts = new Set();
+
+  async function addExplicitSourceRunOverride() {
+    if (!sourceRunIdOverride) return;
+    if (!/^\d+$/.test(sourceRunIdOverride)) {
+      throw new Error("restore_source_run_id must be a numeric run ID.");
+    }
+
+    const [owner, repo] = sourceRepository.split("/");
+    try {
+      const runResponse = await sourceApi.rest.actions.getWorkflowRun({
+        owner, repo, run_id: Number(sourceRunIdOverride)
+      });
+      const run = runResponse.data;
+      if (run.path !== workflowPath ||
+          run.head_branch !== String(process.env.TARGET_BRANCH || "") ||
+          run.status !== "completed" ||
+          run.conclusion !== "success") {
+        throw new Error(
+          "Requested source run " + sourceRunIdOverride +
+          " is not a completed successful run for the configured workflow and target branch."
+        );
+      }
+
+      const attempt = Number(run.run_attempt || 1);
+      const expectedName = "linux-remote-workspace-" + runnerId + "-" +
+        sourceRunIdOverride + "-" + attempt;
+      const artifactResponse = await sourceApi.rest.actions.listWorkflowRunArtifacts({
+        owner, repo, run_id: Number(sourceRunIdOverride), per_page: 100
+      });
+      const artifact = artifactResponse.data.artifacts.find(item =>
+        item.name === expectedName && item.expired !== true
+      );
+      if (!artifact) {
+        throw new Error(
+          "Requested source run " + sourceRunIdOverride +
+          " has no unexpired runner artifact named " + expectedName + "."
+        );
+      }
+
+      candidates.push({
+        repository: sourceRepository,
+        run_id: String(run.id),
+        artifact_id: String(artifact.id),
+        artifact_name: artifact.name,
+        artifact_created_at: artifact.created_at,
+        run_number: String(run.run_number),
+        run_attempt: String(attempt),
+        head_sha: run.head_sha || "",
+        head_branch: run.head_branch || "",
+        selection_reason: "explicit one-time source run override"
+      });
+      seenArtifacts.add(String(artifact.id));
+      core.notice(
+        "Using explicitly requested successful source run #" + run.run_number +
+        " from " + sourceRepository + " for this dispatch."
+      );
+    } catch (error) {
+      if (isPermissionError(error)) throw describeSourceFailure(error);
+      throw new Error(
+        "Could not validate requested source run " + sourceRunIdOverride +
+        " in " + sourceRepository + ": " + (error.message || String(error)) +
+        ". Refusing to fall back to another repository or snapshot."
+      );
+    }
+  }
 
   async function addPinned() {
     if (!["pinned", "pinned_then_latest"].includes(mode)) return;
@@ -191,6 +257,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
     }
   }
 
+  await addExplicitSourceRunOverride();
   await addPinned();
   await addPredecessorArtifact();
 
