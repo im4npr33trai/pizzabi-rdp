@@ -337,20 +337,27 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
             cwd=self.root, env=env, text=True, capture_output=True, check=False,
         )
 
-    def test_enabled_flag_writes_one_env_entry_with_a_real_newline(self):
+    def test_enabled_flag_writes_all_validated_env_entries_with_real_newlines(self):
         completed = self.run_step({"hermes_checkout_exclusion": True})
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        entries = [
+            "RUNNER_ENABLE_PRODUCTION_FEATURES=false",
+            "RUNNER_ENABLE_OVERLAP=false",
+            "RUNNER_ENABLE_EARLY_HANDOFF=false",
+            "RUNNER_ENABLE_HERMES_EXCLUSION=true",
+        ]
         self.assertEqual(
             self.env_file.read_bytes(),
-            b"RUNNER_ENABLE_HERMES_EXCLUSION=true\n",
-            "the environment file must contain exactly one terminated entry",
+            ("\\n".join(entries) + "\\n").encode(),
+            "each validated feature must be exported as one terminated environment entry",
         )
-        entries = self.env_file.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(entries, ["RUNNER_ENABLE_HERMES_EXCLUSION=true"])
-        key, _, value = entries[0].partition("=")
-        self.assertEqual(key, "RUNNER_ENABLE_HERMES_EXCLUSION")
-        self.assertEqual(value, "true")
-        self.assertNotIn("\\n", value)
+        self.assertEqual(self.env_file.read_text(encoding="utf-8").splitlines(), entries)
+        for entry in entries:
+            key, separator, value = entry.partition("=")
+            self.assertEqual(separator, "=")
+            self.assertTrue(key.startswith("RUNNER_ENABLE_"))
+            self.assertIn(value, ("true", "false"))
+            self.assertNotIn("\\n", value)
 
     def test_diagnostic_reports_the_configured_value(self):
         completed = self.run_step({"hermes_checkout_exclusion": True})
@@ -364,7 +371,13 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
         completed = self.run_step(None)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(
-            self.env_file.read_bytes(), b"RUNNER_ENABLE_HERMES_EXCLUSION=false\n"
+            self.env_file.read_text(encoding="utf-8").splitlines(),
+            [
+                "RUNNER_ENABLE_PRODUCTION_FEATURES=false",
+                "RUNNER_ENABLE_OVERLAP=false",
+                "RUNNER_ENABLE_EARLY_HANDOFF=false",
+                "RUNNER_ENABLE_HERMES_EXCLUSION=false",
+            ],
         )
         self.assertIn(
             "Hermes checkout exclusion from config: false", completed.stdout
