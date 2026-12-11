@@ -152,7 +152,7 @@ class GeneratedOutputExclusionTests(unittest.TestCase):
         functions = cleanup.split("cleanup_project_outputs() {")[1:]
         self.assertEqual(len(functions), 2, "both container and fallback cleanup paths expected")
         for body in functions:
-            function_body = body.split("\n          }", 1)[0]
+            function_body = body.split("\n}", 1)[0]
             self.assertNotIn("-name target", function_body)
 
     def test_herdr_server_starts_after_restore_and_proxy_setup(self):
