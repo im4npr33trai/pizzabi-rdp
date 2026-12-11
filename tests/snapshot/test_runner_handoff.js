@@ -1,13 +1,14 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { guardRunnerSession, waitForPredecessor, getWorkflowPath, getWorkflowId } = require("../../.github/scripts/runner-handoff");
+const { guardRunnerSession, waitForPredecessor, findPredecessorArtifact, getWorkflowPath, getWorkflowId } = require("../../.github/scripts/runner-handoff");
 const { dispatchNextRunner } = require("../../.github/scripts/dispatch-next-runner");
 
 const context = { repo: { owner: "owner", repo: "repo" }, ref: "refs/heads/Singh", runId: 900 };
-const artifact = { id: 777, name: "linux-remote-workspace-pizzabi-remote-01-123-1", expired: false };
+const artifact = { id: 777, name: "linux-remote-workspace-pizzabi-remote-01-123-2", expired: false };
+const staleAttemptArtifact = { id: 776, name: "linux-remote-workspace-pizzabi-remote-01-123-1", expired: false };
 function githubFor(run, artifacts = []) {
   return { rest: { actions: {
-    getWorkflowRun: async () => ({ data: run }),
+    getWorkflowRun: async () => ({ data: { run_attempt: 2, ...run } }),
     listWorkflowRunArtifacts: async () => ({ data: { artifacts } }),
     listJobsForWorkflowRun: async () => ({ data: { jobs: [{ steps: [
       { name: "Maintain Remote Linux Session", completed_at: "2026-12-07T10:00:00Z" },
@@ -59,6 +60,16 @@ async function testWorkflowPathConfiguration() {
   delete process.env.RUNNER_WORKFLOW_PATH;
 }
 async function testGateOutcomes() {
+  assert.equal(
+    findPredecessorArtifact([staleAttemptArtifact, artifact], "pizzabi-remote-01", "123", 2),
+    artifact,
+    "the handoff must select the exact current predecessor attempt",
+  );
+  assert.equal(
+    findPredecessorArtifact([staleAttemptArtifact], "pizzabi-remote-01", "123", 2),
+    undefined,
+    "an earlier attempt must not satisfy the current predecessor gate",
+  );
   let output = {};
   const core = { setOutput: (k,v) => { output[k] = v; }, notice() {}, warning() {}, info() {} };
   const success = await waitForPredecessor({
