@@ -79,7 +79,7 @@ async function guardRunnerSession({
   const conflicts = active.filter((run) =>
     String(run.id) !== predecessor && !successorIds.has(String(run.id))
   );
-  const allowedParent = active.find((run) => String(run.id) === predecessor);
+  const allowedParent = overlapEnabled ? active.find((run) => String(run.id) === predecessor) : undefined;
   const currentTime = now();
   const staleConflicts = conflicts.filter((run) => {
     const timestamp = Date.parse(run.run_started_at || run.created_at || run.updated_at || "");
