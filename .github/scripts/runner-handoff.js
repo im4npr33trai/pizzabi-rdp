@@ -77,7 +77,8 @@ async function guardRunnerSession({
   const duplicateLoser = predecessor && electedSuccessorId !== String(context.runId);
 
   const conflicts = active.filter((run) =>
-    String(run.id) !== predecessor && !successorIds.has(String(run.id))
+    (!overlapEnabled || String(run.id) !== predecessor) &&
+    !successorIds.has(String(run.id))
   );
   const allowedParent = overlapEnabled ? active.find((run) => String(run.id) === predecessor) : undefined;
   const currentTime = now();
