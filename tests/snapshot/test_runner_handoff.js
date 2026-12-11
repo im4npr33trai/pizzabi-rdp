@@ -198,7 +198,7 @@ async function testConcurrencyGuard() {
   ] } });
   const child = await guardRunnerSession({
     github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(child.allowed, true);
   assert.equal(child.reason, "declared_predecessor_overlap");
@@ -223,7 +223,7 @@ async function testConcurrencyGuard() {
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: siblingRuns } });
   const winner = await guardRunnerSession({
     github: api, context: contextFor(204), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(winner.allowed, true);
   assert.equal(winner.reason, "deterministic_duplicate_successor_winner");
@@ -232,7 +232,7 @@ async function testConcurrencyGuard() {
   visibleSummary = "";
   const loser = await guardRunnerSession({
     github: api, context: contextFor(205), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123", now: () => nowMs,
+    predecessorRunId: "123", overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(loser.allowed, false);
   assert.equal(loser.reason, "duplicate_successor_not_elected");
