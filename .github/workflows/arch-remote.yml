@@ -1448,7 +1448,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CONTINUE_RUNNER: ${{ inputs.continue_runner }}
-          HANDOFF_LEAD_SECONDS: ${{ vars.RUNNER_HANDOFF_LEAD_SECONDS || '360' }}
+          HANDOFF_LEAD_SECONDS: ${{ vars.RUNNER_HANDOFF_LEAD_SECONDS || '900' }}
           MAINTENANCE_MINUTES: ${{ steps.maintenance_window.outputs.minutes }}
         run: |
           set -euo pipefail
@@ -1502,10 +1502,10 @@ jobs:
           ROTATION_DEADLINE_EPOCH=$((JOB_STARTED_EPOCH + SESSION_LIFETIME_SECONDS))
           NOW_EPOCH="$(date +%s)"
           SESSION_BUDGET_SECONDS=$((ROTATION_DEADLINE_EPOCH - NOW_EPOCH))
-          HANDOFF_LEAD_SECONDS="${HANDOFF_LEAD_SECONDS:-360}"
+          HANDOFF_LEAD_SECONDS="${HANDOFF_LEAD_SECONDS:-900}"
           if ! [[ "$HANDOFF_LEAD_SECONDS" =~ ^[0-9]+$ ]] ||
              (( HANDOFF_LEAD_SECONDS < 60 || HANDOFF_LEAD_SECONDS > 1800 )); then
-            echo "::warning::Invalid RUNNER_HANDOFF_LEAD_SECONDS; using measured default 360s."
+            echo "::warning::Invalid RUNNER_HANDOFF_LEAD_SECONDS; using measured default 900s."
             HANDOFF_LEAD_SECONDS=360
           fi
           HANDOFF_DISPATCHED=false
@@ -1518,7 +1518,7 @@ jobs:
             else
               echo "Maintenance window override selected; the finalization reserve still starts after ${MAINTENANCE_MINUTES} minutes."
             fi
-            echo "Successor preparation lead: ${HANDOFF_LEAD_SECONDS}s (default: ~220s measured prep + ~140s margin)."
+            echo "Successor preparation lead: ${HANDOFF_LEAD_SECONDS}s (default: 900s; tune to measured environment startup time)."
             echo "Time remaining before rotation: $((SESSION_BUDGET_SECONDS / 60)) minutes."
             while (( $(date +%s) < ROTATION_DEADLINE_EPOCH )); do
               if [ "$(docker inspect -f '{{.State.Running}}' linux-remote 2>/dev/null)" != "true" ]; then
