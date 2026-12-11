@@ -90,16 +90,18 @@ async function testGateOutcomes() {
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 1750, sleep: async () => {},
   });
-  assert.equal(successfulWithoutArtifact.proceed, true);
-  assert.equal(successfulWithoutArtifact.reason, "predecessor_completed_without_snapshot_fallback");
+  assert.equal(successfulWithoutArtifact.proceed, false);
+  assert.equal(successfulWithoutArtifact.reason, "predecessor_completed_without_snapshot");
+  assert.equal(output.proceed, "false");
 
   const failed = await waitForPredecessor({
     github: githubFor({ id: 123, status: "completed", conclusion: "failure", path: ".github/workflows/arch-remote.yml", head_branch: "Singh" }),
     context, core, runnerId: "pizzabi-remote-01", predecessorRunId: "123",
     waitCapSeconds: 5, now: () => 2000, sleep: async () => {},
   });
-  assert.equal(failed.proceed, true);
-  assert.equal(failed.reason, "predecessor_failed_without_snapshot_fallback");
+  assert.equal(failed.proceed, false);
+  assert.equal(failed.reason, "predecessor_failed_without_snapshot");
+  assert.equal(output.proceed, "false");
 
   output = {};
   const cancelled = await waitForPredecessor({
