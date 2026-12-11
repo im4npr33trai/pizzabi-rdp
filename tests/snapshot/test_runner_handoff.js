@@ -203,6 +203,13 @@ async function testConcurrencyGuard() {
   assert.equal(child.allowed, true);
   assert.equal(child.reason, "declared_predecessor_overlap");
 
+  const serializedChild = await guardRunnerSession({
+    github: api, context: contextFor(901), core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123", overlapEnabled: false, now: () => nowMs,
+  });
+  assert.equal(serializedChild.allowed, false);
+  assert.equal(serializedChild.reason, "independent_session_already_active");
+
   // Two simultaneous active successors are resolved by lowest numeric run ID.
   const siblingRuns = [
     active(123),
