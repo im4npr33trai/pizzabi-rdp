@@ -20,7 +20,7 @@ on:
         default: "340"
         type: string
       restore_source_run_id:
-        description: "Optional one-time restore test: use this completed successful run from restore.source_repository; leave blank for normal latest selection"
+        description: "One-time restore source run ID; cancelled runs are accepted only when snapshot creation and artifact upload succeeded. Leave blank for normal latest selection"
         required: false
         default: ""
         type: string
