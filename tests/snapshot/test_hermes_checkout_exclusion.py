@@ -37,6 +37,7 @@ HERMES_FIXTURE_FILES = {
     "memories/notes.md": "synthetic memory\n",
     "sessions/session-1.json": '{"session": "synthetic"}\n',
     "plugins/plugin.py": "# synthetic plugin\n",
+    "tools/tool.sh": "#!/bin/sh\necho synthetic root tool\n",
     "plugins/tools/plugin-tool.sh": "#!/bin/sh\necho synthetic nested tool\n",
 }
 
@@ -262,6 +263,7 @@ class HermesFixtureExclusionTests(unittest.TestCase):
             Path("/dev/null"),
         )
         self.assertTrue(staged.joinpath("hermes-agent/source-files/main.py").is_file())
+        self.assertTrue(staged.joinpath("tools/tool.sh").is_file())
         names = archive_names(archive)
         self.assertIn("./hermes-agent/source-files/main.py", names)
         for relative in RETAINED_FIXTURE_PATHS:
@@ -301,7 +303,7 @@ class HermesFixtureExclusionTests(unittest.TestCase):
         self.assertFalse(staged.joinpath("tools").exists())
         self.assertTrue(staged.joinpath("plugins/tools/plugin-tool.sh").is_file())
 
-    def test_exclusions_file_keeps_only_the_root_agent_rule(self):
+    def test_exclusions_file_contains_only_component_root_rules(self):
         rules = [
             line.strip()
             for line in EXCLUSIONS.read_text(encoding="utf-8").splitlines()
