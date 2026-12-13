@@ -139,26 +139,21 @@ WHERE NOT EXISTS (
 )
 \gexec
 
-DO $
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_roles
-    WHERE rolname = 'pizzora_it_admin' AND rolsuper
-  ) THEN
-    RAISE EXCEPTION 'Existing role pizzora_it_admin is not a superuser; leaving it unchanged.';
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1
-    FROM pg_database d
-    JOIN pg_roles r ON r.oid = d.datdba
-    WHERE d.datname = 'pizzora_admin' AND r.rolname = 'pizzora_it_admin'
-  ) THEN
-    RAISE EXCEPTION 'Existing database pizzora_admin is not owned by pizzora_it_admin; leaving it unchanged.';
-  END IF;
-END
-$;
 POSTGRES_SETUP
+
+ROLE_IS_SUPERUSER="$(postgres_psql --no-psqlrc --tuples-only --no-align --dbname=postgres \
+  --command="SELECT rolsuper FROM pg_roles WHERE rolname = 'pizzora_it_admin'")"
+if [[ "$ROLE_IS_SUPERUSER" != "t" ]]; then
+  fail "Existing role pizzora_it_admin is not a superuser; leaving it unchanged."
+fi
+
+DATABASE_OWNER="$(postgres_psql --no-psqlrc --tuples-only --no-align --dbname=postgres \
+  --command="SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'pizzora_admin'")"
+if [[ "$DATABASE_OWNER" != "pizzora_it_admin" ]]; then
+  fail "Existing database pizzora_admin is not owned by pizzora_it_admin; leaving it unchanged."
+fi
+
+
 
 log "Verifying PostgreSQL 18, role, database, and active sessions..."
 postgres_psql --no-psqlrc --tuples-only --no-align --dbname=pizzora_admin <<'POSTGRES_VERIFY'
