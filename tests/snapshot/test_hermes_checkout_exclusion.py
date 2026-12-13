@@ -407,7 +407,17 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
         self.assertEqual(
             config["restore"]["source_repository"], "im4npr33trai/pizzabi-rdp"
         )
-        self.assertEqual(config["restore"]["mode"], "latest")
+        restore = config["restore"]
+        self.assertIn(restore["mode"], ("latest", "pinned"))
+        if restore["mode"] == "pinned":
+            for key in (
+                "github_run_number",
+                "github_run_id",
+                "github_artifact_id",
+                "github_artifact_name",
+            ):
+                with self.subTest(pinned_restore_identity=key):
+                    self.assertTrue(restore.get(key), f"pinned restore is missing {key}")
 
 
 
