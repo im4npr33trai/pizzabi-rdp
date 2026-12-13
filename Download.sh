@@ -155,14 +155,16 @@ fi
 
 
 
-log "Verifying PostgreSQL 18, role, database, and active sessions..."
-postgres_psql --no-psqlrc --tuples-only --no-align --dbname=pizzora_admin <<'POSTGRES_VERIFY'
-SELECT version();
-SELECT count(*) FROM pg_database WHERE datname LIKE 'pizzora_it_%';
-SELECT datname, pid, state
-FROM pg_stat_activity
-WHERE state <> 'idle' AND pid <> pg_backend_pid();
-POSTGRES_VERIFY
+log "Verifying PostgreSQL 18 over TCP as pizzora_it_admin..."
+PGPASSWORD="$PIZZORA_IT_DB_PASSWORD" psql \
+  -h 127.0.0.1 -U pizzora_it_admin -d pizzora_admin \
+  -v ON_ERROR_STOP=1 -tAc "
+    SELECT version();
+    SELECT count(*) FROM pg_database WHERE datname LIKE 'pizzora_it_%';
+    SELECT datname, pid, state
+    FROM pg_stat_activity
+    WHERE state <> 'idle' AND pid <> pg_backend_pid();
+  "
 
 log "Creating convenient command aliases for Ubuntu package names..."
 mkdir -p "$HOME/.local/bin"
