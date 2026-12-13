@@ -59,6 +59,100 @@ apt_install install -y --no-install-recommends \
   clang \
   lldb
 
+log "Installing PostgreSQL 18 from the official PostgreSQL APT repository..."
+
+# Keep the repository key separate from trusted global apt keys.
+apt_install install -y --no-install-recommends ca-certificates curl
+PGDG_KEYRING_DIR="/usr/share/postgresql-common/pgdg"
+PGDG_KEYRING="$PGDG_KEYRING_DIR/apt.postgresql.org.asc"
+PGDG_LIST="/etc/apt/sources.list.d/pgdg.list"
+install -d -m 0755 "$PGDG_KEYRING_DIR"
+curl -fsS -o "$PGDG_KEYRING" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+chmod 0644 "$PGDG_KEYRING"
+printf 'deb [signed-by=%s] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
+  "$PGDG_KEYRING" "\${VERSION_CODENAME:?Ubuntu VERSION_CODENAME is unavailable}" \
+  > /tmp/pgdg.list
+if [[ ! -f "$PGDG_LIST" ]] || ! cmp -s /tmp/pgdg.list "$PGDG_LIST"; then
+  install -m 0644 /tmp/pgdg.list "$PGDG_LIST"
+fi
+rm -f /tmp/pgdg.list
+
+apt_install update
+apt_install install -y --no-install-recommends postgresql-18
+
+# The container may not run systemd. Use the cluster utilities directly and
+# avoid restarting an already-running cluster or recreating existing data.
+if ! pg_lsclusters --no-header | awk '$1 == "18" && $2 == "main" { found=1 } END { exit !found }'; then
+  log "Creating the PostgreSQL 18 main cluster..."
+  pg_createcluster 18 main
+fi
+if ! pg_ctlcluster 18 main status >/dev/null 2>&1; then
+  log "Starting PostgreSQL 18 main cluster..."
+  pg_ctlcluster 18 main start
+else
+  log "PostgreSQL 18 main cluster is already running."
+fi
+
+PIZZORA_IT_DB_PASSWORD="\${PIZZORA_IT_DB_PASSWORD:-pizzora_it_local_disposable}"
+if [[ -z "$PIZZORA_IT_DB_PASSWORD" ]]; then
+  fail "PIZZORA_IT_DB_PASSWORD must not be empty."
+fi
+
+# Run SQL as the postgres OS account. Create the role/database only when
+# absent; do not reset an existing role password or change an existing DB.
+if [[ "$(id -u)" -eq 0 ]]; then
+  postgres_psql() { runuser -u postgres -- psql "$@"; }
+else
+  postgres_psql() { sudo -n -u postgres psql "$@"; }
+fi
+
+postgres_psql -v ON_ERROR_STOP=1 -v db_password="$PIZZORA_IT_DB_PASSWORD" \
+  --dbname=postgres <<'POSTGRES_SETUP'
+SELECT format(
+  'CREATE ROLE pizzora_it_admin LOGIN PASSWORD %L SUPERUSER',
+  :'db_password'
+)
+WHERE NOT EXISTS (
+  SELECT 1 FROM pg_roles WHERE rolname = 'pizzora_it_admin'
+)
+\gexec
+
+SELECT 'CREATE DATABASE pizzora_admin OWNER pizzora_it_admin'
+WHERE NOT EXISTS (
+  SELECT 1 FROM pg_database WHERE datname = 'pizzora_admin'
+)
+\gexec
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE rolname = 'pizzora_it_admin' AND rolsuper
+  ) THEN
+    RAISE EXCEPTION 'Existing role pizzora_it_admin is not a superuser; leaving it unchanged.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_database d
+    JOIN pg_roles r ON r.oid = d.datdba
+    WHERE d.datname = 'pizzora_admin' AND r.rolname = 'pizzora_it_admin'
+  ) THEN
+    RAISE EXCEPTION 'Existing database pizzora_admin is not owned by pizzora_it_admin; leaving it unchanged.';
+  END IF;
+END
+$;
+POSTGRES_SETUP
+
+log "Verifying PostgreSQL 18, role, database, and active sessions..."
+postgres_psql --no-psqlrc --tuples-only --no-align --dbname=pizzora_admin <<'POSTGRES_VERIFY'
+SELECT version();
+SELECT count(*) FROM pg_database WHERE datname LIKE 'pizzora_it_%';
+SELECT datname, pid, state
+FROM pg_stat_activity
+WHERE state <> 'idle' AND pid <> pg_backend_pid();
+POSTGRES_VERIFY
+
 log "Creating convenient command aliases for Ubuntu package names..."
 mkdir -p "$HOME/.local/bin"
 
