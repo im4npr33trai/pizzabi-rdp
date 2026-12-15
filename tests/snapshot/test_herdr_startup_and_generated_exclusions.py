@@ -88,12 +88,28 @@ class GeneratedOutputExclusionTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_opencode_worktree_is_excluded_but_user_state_is_archived(self):
+    def test_opencode_worktrees_are_kept_except_nested_target_directories(self):
         source = self.root / "opencode-data"
         (source / "worktree" / "repo-a" / ".git").mkdir(parents=True)
         (source / "worktree" / "repo-a" / "src").mkdir()
+        (source / "worktree" / "repo-a" / "target" / "debug").mkdir(parents=True)
+        (source / "worktree" / "ea3529" / "m5-d01" / "target" / "debug").mkdir(parents=True)
+        (source / "worktree" / "target" / "debug").mkdir(parents=True)
+        (source / "other" / "target" / "debug").mkdir(parents=True)
         (source / "worktree" / "repo-a" / "src" / "main.rs").write_text(
             "synthetic worktree source", encoding="utf-8"
+        )
+        (source / "worktree" / "repo-a" / "target" / "debug" / "app").write_text(
+            "generated build output", encoding="utf-8"
+        )
+        (source / "worktree" / "ea3529" / "m5-d01" / "target" / "debug" / "app").write_text(
+            "nested generated build output", encoding="utf-8"
+        )
+        (source / "worktree" / "target" / "debug" / "app").write_text(
+            "root-level generated build output", encoding="utf-8"
+        )
+        (source / "other" / "target" / "debug" / "kept").write_text(
+            "target outside OpenCode worktree must remain", encoding="utf-8"
         )
         (source / "auth.json").write_text('{"token":"placeholder"}', encoding="utf-8")
         (source / "storage").mkdir()
@@ -105,10 +121,21 @@ class GeneratedOutputExclusionTests(unittest.TestCase):
         archive = self.root / "opencode-data.tar.gz"
         stage_and_archive(source, staged, archive, OPENCODE_EXCLUSIONS, "opencode-data")
 
-        self.assertFalse((staged / "worktree").exists())
-        self.assertTrue((source / "worktree" / "repo-a" / "src" / "main.rs").is_file())
+        # Worktree source and Git metadata remain; only target/ trees are omitted.
+        self.assertTrue((staged / "worktree" / "repo-a" / "src" / "main.rs").is_file())
+        self.assertTrue((staged / "worktree" / "repo-a" / ".git").is_dir())
+        self.assertFalse((staged / "worktree" / "repo-a" / "target").exists())
+        self.assertFalse((staged / "worktree" / "ea3529" / "m5-d01" / "target").exists())
+        self.assertFalse((staged / "worktree" / "target").exists())
+        self.assertTrue((staged / "other" / "target" / "debug" / "kept").is_file())
+
+        # Exclusion never deletes or mutates the live source directories.
+        self.assertTrue((source / "worktree" / "repo-a" / "target" / "debug" / "app").is_file())
         names = archive_names(archive)
-        self.assertFalse(any(name == "./worktree" or name.startswith("./worktree/")
+        self.assertIn("./worktree/repo-a/src/main.rs", names)
+        self.assertIn("./worktree/repo-a/.git", names)
+        self.assertIn("./other/target/debug/kept", names)
+        self.assertFalse(any(name.startswith("./worktree/") and "/target/" in name
                              for name in names), names)
         self.assertIn("./auth.json", names)
         self.assertIn("./storage/session.db", names)
