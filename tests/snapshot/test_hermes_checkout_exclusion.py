@@ -37,7 +37,8 @@ HERMES_FIXTURE_FILES = {
     "memories/notes.md": "synthetic memory\n",
     "sessions/session-1.json": '{"session": "synthetic"}\n',
     "plugins/plugin.py": "# synthetic plugin\n",
-    "tools/tool.sh": "#!/bin/sh\necho synthetic\n",
+    "tools/tool.sh": "#!/bin/sh\necho synthetic root tool\n",
+    "plugins/tools/plugin-tool.sh": "#!/bin/sh\necho synthetic nested tool\n",
 }
 
 RETAINED_FIXTURE_PATHS = [
@@ -48,7 +49,7 @@ RETAINED_FIXTURE_PATHS = [
     "memories/notes.md",
     "sessions/session-1.json",
     "plugins/plugin.py",
-    "tools/tool.sh",
+    "plugins/tools/plugin-tool.sh",
 ]
 
 
@@ -206,7 +207,7 @@ def persistence_config(features) -> dict:
 
 
 class HermesFixtureExclusionTests(unittest.TestCase):
-    """The exclusion rule must drop only the root hermes-agent checkout."""
+    """The rules drop only the root checkout and root tools cache."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="hermes-fixture-")
@@ -222,6 +223,8 @@ class HermesFixtureExclusionTests(unittest.TestCase):
         )
 
         self.assertFalse(staged.joinpath("hermes-agent").exists())
+        self.assertFalse(staged.joinpath("tools").exists())
+        self.assertTrue(staged.joinpath("plugins/tools/plugin-tool.sh").is_file())
         for relative in RETAINED_FIXTURE_PATHS:
             self.assertTrue(staged.joinpath(relative).is_file(), relative)
 
@@ -260,6 +263,7 @@ class HermesFixtureExclusionTests(unittest.TestCase):
             Path("/dev/null"),
         )
         self.assertTrue(staged.joinpath("hermes-agent/source-files/main.py").is_file())
+        self.assertTrue(staged.joinpath("tools/tool.sh").is_file())
         names = archive_names(archive)
         self.assertIn("./hermes-agent/source-files/main.py", names)
         for relative in RETAINED_FIXTURE_PATHS:
@@ -294,17 +298,19 @@ class HermesFixtureExclusionTests(unittest.TestCase):
         names = archive_names(archive)
         self.assertIn("./plugins/hermes-agent/plugin.py", names)
         self.assertIn("./sessions/hermes-agent/session.json", names)
-        # The root checkout is still excluded.
+        # Only the root checkout and root tools cache are excluded.
         self.assertFalse(staged.joinpath("hermes-agent").exists())
+        self.assertFalse(staged.joinpath("tools").exists())
+        self.assertTrue(staged.joinpath("plugins/tools/plugin-tool.sh").is_file())
 
-    def test_exclusions_file_keeps_only_the_root_agent_rule(self):
+    def test_exclusions_file_contains_only_component_root_rules(self):
         rules = [
             line.strip()
             for line in EXCLUSIONS.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
         scoped = [rule for rule in rules if ":" in rule]
-        self.assertEqual(scoped, ["hermes-data:/hermes-agent"])
+        self.assertEqual(scoped, ["hermes-data:/hermes-agent", "hermes-data:/tools"])
 
 
 class PersistenceFeatureFlagTests(unittest.TestCase):

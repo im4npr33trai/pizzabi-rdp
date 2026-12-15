@@ -1,3 +1,4 @@
-# OpenCode application data has a dedicated worktree checkout directory.
-# Preserve sessions, auth, and other OpenCode state; omit only generated worktree trees.
-/worktree
+# Keep OpenCode worktrees and their source files; omit only generated Rust build output.
+# Rules are anchored at the opencode-data component root.
+/worktree/target
+/worktree/**/target

@@ -29,9 +29,14 @@ def excluded(relative, patterns):
     parts = relative.split("/")
     for pattern in patterns:
         if pattern.startswith("/"):
-            # Leading slash means component-root anchored, not basename matching.
+            # Leading slash anchors the glob at the component root. Wildcards
+            # remain supported so a rule can target generated paths at any depth.
             root_entry = pattern.lstrip("/")
-            if relative == root_entry or relative.startswith(root_entry + "/"):
+            if (
+                relative == root_entry
+                or relative.startswith(root_entry + "/")
+                or fnmatch.fnmatchcase(relative, root_entry)
+            ):
                 return True
         elif "/" in pattern:
             if fnmatch.fnmatch(relative, pattern):
@@ -78,6 +83,10 @@ def main():
     args = parser.parse_args()
     patterns = load(args.exclusions, args.component)
     if args.print_tar_args or args.print_rsync_args:
+        if args.print_tar_args and any("**" in pattern for pattern in patterns):
+            # GNU tar needs slash-aware wildcard matching for recursive ** rules.
+            print("--wildcards")
+            print("--wildcards-match-slash")
         for pattern in patterns:
             if pattern.startswith("/"):
                 # GNU tar stores paths as ./entry; rsync anchors at transfer root.

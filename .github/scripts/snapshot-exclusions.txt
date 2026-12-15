@@ -12,6 +12,9 @@ out
 .vercel/output
 **/.vercel/output
 *.tsbuildinfo
+.cargo
+.rustup
 
 # Hermes installer checkout is reproducible; persisted user state remains in ~/.hermes.
 hermes-data:/hermes-agent
+hermes-data:/tools
