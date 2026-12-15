@@ -1362,7 +1362,27 @@ jobs:
           mkdir -p "$STATE_DIR" "$RUN_DIR"
           chmod 700 "$STATE_DIR" "$RUN_DIR"
 
-          if herdr status server >/dev/null 2>&1; then
+          # "herdr status server" exits successfully even when the server is not
+          # running. Read its JSON state instead of treating exit code 0 as readiness.
+          herdr_server_running() {
+            local status_json
+            status_json="$(herdr status server --json 2>/dev/null)" || return 1
+            python3 -c '
+import json
+import sys
+
+try:
+    status = json.load(sys.stdin)
+except (json.JSONDecodeError, TypeError):
+    raise SystemExit(1)
+
+raise SystemExit(
+    0 if status.get("status") == "running" and status.get("running") is True else 1
+)
+' <<< "$status_json"
+          }
+
+          if herdr_server_running; then
             echo "Herdr server is already running; leaving the restored server untouched."
             exit 0
           fi
@@ -1376,7 +1396,7 @@ jobs:
 
           HERDR_READY=false
           for attempt in $(seq 1 30); do
-            if herdr status server >/dev/null 2>&1; then
+            if herdr_server_running; then
               HERDR_READY=true
               break
             fi
