@@ -1368,18 +1368,18 @@ jobs:
             local status_json
             status_json="$(herdr status server --json 2>/dev/null)" || return 1
             python3 -c '
-import json
-import sys
+          import json
+          import sys
 
-try:
-    status = json.load(sys.stdin)
-except (json.JSONDecodeError, TypeError):
-    raise SystemExit(1)
+          try:
+              status = json.load(sys.stdin)
+          except (json.JSONDecodeError, TypeError):
+              raise SystemExit(1)
 
-raise SystemExit(
-    0 if status.get("status") == "running" and status.get("running") is True else 1
-)
-' <<< "$status_json"
+          raise SystemExit(
+              0 if status.get("status") == "running" and status.get("running") is True else 1
+          )
+          ' <<< "$status_json"
           }
 
           if herdr_server_running; then
