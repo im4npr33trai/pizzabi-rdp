@@ -2198,7 +2198,8 @@ jobs:
             --manifest-dir "$ARTIFACT_RESTORE_DIR" \
             --source "workspace=$RUNNER_TEMP/remote-workspace" \
             --source "opencode-data=$RUNNER_TEMP/remote-opencode-data" \
-            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config"; then
+            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config" \
+            --source "omp-data=$RUNNER_TEMP/remote-omp-data"; then
             echo "::error::Snapshot non-regression guard rejected publication."
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 1
