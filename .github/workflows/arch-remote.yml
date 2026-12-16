@@ -269,6 +269,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-projects"
           mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
           mkdir -p "$RUNNER_TEMP/remote-omx-runs-data"
+          mkdir -p "$RUNNER_TEMP/remote-omp-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
@@ -312,6 +313,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-projects:/home/remote/Projects"
             --volume "$RUNNER_TEMP/remote-omx-home-data:/home/remote/.omx"
             --volume "$RUNNER_TEMP/remote-omx-runs-data:/home/remote/.omx-runs"
+            --volume "$RUNNER_TEMP/remote-omp-data:/home/remote/.omp"
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
@@ -487,7 +489,7 @@ jobs:
           # Pizzabi Cargo PATH
           export CARGO_HOME="$HOME/.cargo"
           export RUSTUP_HOME="$HOME/.rustup"
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
           PIZZABI_CARGO_PATH
           fi
 
@@ -601,6 +603,16 @@ jobs:
             rustc --version
             cargo --version
           '
+
+          log "Installing Oh My Pi (omp) coding agent..."
+          su - remote -s /bin/bash <<'OMP_INSTALL'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          curl -fsSL https://omp.sh/install | sh
+          command -v omp
+          omp --version
+          OMP_INSTALL
+          log "Oh My Pi is installed; its ~/.omp state is on a persistent mount."
 
           log "Installing Android SDK API 36 packages and accepting licenses..."
           su - remote -s /bin/bash -c '
@@ -1080,6 +1092,7 @@ jobs:
             "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
             "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
             "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-omp-data=/home/remote/.omp" \
             "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
             "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
             "$RUNNER_TEMP/remote-claude-data=/claude-data" \
@@ -1148,6 +1161,7 @@ jobs:
             /home/remote/Projects \
             /home/remote/.omx \
             /home/remote/.omx-runs \
+            /home/remote/.omp \
             /home/remote/.local/share/opencode \
             /home/remote/.config/opencode \
             /claude-data \
@@ -1510,6 +1524,7 @@ jobs:
             claude --version
             gh --version
             opencode --version
+            omp --version
             codex --version
             herdr --version
             sdkmanager --version
@@ -1687,7 +1702,7 @@ jobs:
           stop_remote_processes() {
             local signal="$1"
             local patterns=(
-              '(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'
+              '(^|/)(opencode|claude|codex|hermes|herdr|omp)([[:space:]]|$)'
               'hermes gateway run'
               'opencode.*(serve|web|server)'
               '(^|/)(rproxy\.sh|anthropic-proxy|responses_proxy\.cjs)([[:space:]]|$)'
@@ -1859,6 +1874,7 @@ jobs:
               "$RUNNER_TEMP/remote-projects" \
               "$RUNNER_TEMP/remote-omx-home-data" \
               "$RUNNER_TEMP/remote-omx-runs-data" \
+              "$RUNNER_TEMP/remote-omp-data" \
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
@@ -1908,6 +1924,7 @@ jobs:
             "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
             "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
             "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-omp-data=/home/remote/.omp" \
             "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
             "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
             "$RUNNER_TEMP/remote-claude-data=/claude-data" \
@@ -1986,6 +2003,9 @@ jobs:
                  [ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
+            if [ "$name" = "omp-data" ]; then
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
+            fi
             if [ "$name" = "opencode-data" ]; then
               stage_attempts=5
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/opencode-data-exclusions.txt"
@@ -2022,7 +2042,7 @@ jobs:
             # Stage all mutable sources. Cargo home and shell-state are deliberately
             # left unstaged; all other persistence roots are copied before archiving.
             case "$name" in
-              workspace|projects|omx-home-data|omx-runs-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
+              workspace|projects|omx-home-data|omx-runs-data|omp-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
                 staged_source="$RUNNER_TEMP/snapshot-source-$name"
                 if ! mkdir -p "$staged_source"; then
                   echo "::warning::Skipping $name: could not create staging directory."
@@ -2123,6 +2143,7 @@ jobs:
           snapshot_archive projects "$RUNNER_TEMP/remote-projects" --build-excludes
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
           snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
+          snapshot_archive omp-data "$RUNNER_TEMP/remote-omp-data"
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" --build-excludes
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
@@ -2272,6 +2293,7 @@ jobs:
             ${{ runner.temp }}/projects.tar.gz
             ${{ runner.temp }}/omx-home-data.tar.gz
             ${{ runner.temp }}/omx-runs-data.tar.gz
+            ${{ runner.temp }}/omp-data.tar.gz
             ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
             ${{ runner.temp }}/opencode-config.tar.gz
