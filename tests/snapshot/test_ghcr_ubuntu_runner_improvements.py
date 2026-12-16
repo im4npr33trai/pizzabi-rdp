@@ -78,6 +78,15 @@ class GhcrHerdrStartupTests(unittest.TestCase):
         self.assertLess(workflow.index(stop_name), workflow.index(snapshot_name))
         stop = extract_step_run(WORKFLOW, "Stop Herdr Server Before Snapshot")
         self.assertIn("herdr server stop", stop)
+        # Failures surface loudly instead of being downgraded to a notice.
+        self.assertNotRegex(stop, r"(?is)else\s*$.{0,200}::notice")
+
+    def test_herdr_stop_failure_prints_container_log(self):
+        stop = extract_step_run(WORKFLOW, "Stop Herdr Server Before Snapshot")
+        # The log is read inside the container as the remote user, with the
+        # literal container home path rather than a host-expanded $HOME.
+        self.assertRegex(stop, r"(?is)docker exec[^\n]*tail -80[^\n]*pizzabi-herdr/server\.log")
+        self.assertNotIn("tail -80 \"$HOME", stop)
 
 
 class GhcrSnapshotExclusionTests(unittest.TestCase):
