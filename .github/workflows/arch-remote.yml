@@ -1366,7 +1366,6 @@ jobs:
           # Do this after state restore so a persisted config cannot override it.
           python3 - <<'PY'
           from pathlib import Path
-          import re
           import tomllib
 
           path = Path.home() / ".config" / "herdr" / "config.toml"
@@ -1380,17 +1379,16 @@ jobs:
               lines.extend([section, 'default_shell = "/bin/bash"'])
           else:
               end = next(
-                  (i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])),
+                  (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
                   len(lines),
               )
-              key_pattern = re.compile(r"^\\s*default_shell\\s*=")
               for i in range(start + 1, end):
-                  if key_pattern.match(lines[i]):
+                  if lines[i].split("=", 1)[0].strip() == "default_shell":
                       lines[i] = 'default_shell = "/bin/bash"'
                       break
               else:
                   lines.insert(end, 'default_shell = "/bin/bash"')
-          path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+          path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
           config = tomllib.loads(path.read_text(encoding="utf-8"))
           if config.get("terminal", {}).get("default_shell") != "/bin/bash":
               raise SystemExit("Herdr terminal.default_shell was not set to /bin/bash")
