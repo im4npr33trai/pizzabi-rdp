@@ -1362,6 +1362,40 @@ jobs:
           mkdir -p "$STATE_DIR" "$RUN_DIR"
           chmod 700 "$STATE_DIR" "$RUN_DIR"
 
+          # Set the shell for newly created Herdr interactive panes explicitly.
+          # Do this after state restore so a persisted config cannot override it.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import tomllib
+
+          path = Path.home() / ".config" / "herdr" / "config.toml"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+          section = "[terminal]"
+          start = next((i for i, line in enumerate(lines) if line.strip() == section), None)
+          if start is None:
+              if lines and lines[-1].strip():
+                  lines.append("")
+              lines.extend([section, 'default_shell = "/bin/bash"'])
+          else:
+              end = next(
+                  (i for i in range(start + 1, len(lines)) if re.match(r"^\\s*\\[", lines[i])),
+                  len(lines),
+              )
+              key_pattern = re.compile(r"^\\s*default_shell\\s*=")
+              for i in range(start + 1, end):
+                  if key_pattern.match(lines[i]):
+                      lines[i] = 'default_shell = "/bin/bash"'
+                      break
+              else:
+                  lines.insert(end, 'default_shell = "/bin/bash"')
+          path.write_text("\\n".join(lines).rstrip() + "\\n", encoding="utf-8")
+          config = tomllib.loads(path.read_text(encoding="utf-8"))
+          if config.get("terminal", {}).get("default_shell") != "/bin/bash":
+              raise SystemExit("Herdr terminal.default_shell was not set to /bin/bash")
+          PY
+
           # "herdr status server" exits successfully even when the server is not
           # running. Read its JSON state instead of treating exit code 0 as readiness.
           herdr_server_running() {
