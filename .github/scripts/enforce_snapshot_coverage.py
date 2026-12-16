@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-REQUIRED_COMPONENTS = ("workspace", "opencode-data", "opencode-config")
+REQUIRED_COMPONENTS = ("workspace", "opencode-data", "opencode-config", "omp-data")
 
 def read_names(path: Path) -> set[str]:
     if not path.is_file():
