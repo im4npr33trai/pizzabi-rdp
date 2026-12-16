@@ -478,6 +478,19 @@ jobs:
           ln -sfn /herdr-config /home/remote/.config/herdr
           ln -sfn /cargo-home /home/remote/.cargo
 
+          # Interactive Herdr/SSH Bash shells do not necessarily read /etc/profile.d.
+          # Keep Cargo available in every new interactive shell without replacing
+          # the user's existing persisted shell configuration.
+          if ! grep -Fq "# Pizzabi Cargo PATH" /shell-state/.bashrc; then
+            cat >> /shell-state/.bashrc <<'PIZZABI_CARGO_PATH'
+
+          # Pizzabi Cargo PATH
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          PIZZABI_CARGO_PATH
+          fi
+
           chmod 700 /home/remote/.ssh
           ssh-keygen -A
 
@@ -1349,7 +1362,9 @@ jobs:
 
           docker exec -i -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -s <<'START_HERDR_SERVER'
           set -Eeuo pipefail
-          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
           HERDR_BIN="$(command -v herdr)" || {
             echo "Herdr CLI is not installed; cannot start the Herdr server."
             exit 1
