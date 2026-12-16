@@ -1847,7 +1847,7 @@ jobs:
           # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
             /workspace /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs \
-            /claude-data /claude-json /herdr-config /cargo-home \
+            /home/remote/.omp /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
             /home/remote/Projects /home/remote/.omx \
             /home/remote/.local/share/opencode /home/remote/.config/opencode \
