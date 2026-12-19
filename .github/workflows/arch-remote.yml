@@ -1437,7 +1437,7 @@ jobs:
           cd "$HOME"
           nohup "$TOKDASH_BIN" serve --no-open >> "$LOG_FILE" 2>&1 </dev/null &
           TOKDASH_PID="$!"
-          printf '%s\\n' "$TOKDASH_PID" > "$PID_FILE"
+          printf '%s\n' "$TOKDASH_PID" > "$PID_FILE"
 
           TOKDASH_READY=false
           for attempt in $(seq 1 30); do
