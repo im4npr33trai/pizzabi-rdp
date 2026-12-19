@@ -1414,7 +1414,8 @@ jobs:
           if [ -s "$PID_FILE" ]; then
             TOKDASH_PID="$(cat "$PID_FILE")"
             if [[ "$TOKDASH_PID" =~ ^[0-9]+$ ]] && kill -0 "$TOKDASH_PID" 2>/dev/null; then
-              if tokdash_ready; then
+              TOKDASH_CMDLINE="$(tr '\0' ' ' < "/proc/$TOKDASH_PID/cmdline" 2>/dev/null || true)"
+              if [[ "$TOKDASH_CMDLINE" == *tokdash* && "$TOKDASH_CMDLINE" == *serve* ]] && tokdash_ready; then
                 echo "Tokdash server is already running (PID $TOKDASH_PID)."
                 exit 0
               fi
