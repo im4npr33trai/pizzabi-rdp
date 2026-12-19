@@ -369,7 +369,7 @@ jobs:
             git openssh-server sudo build-essential pkg-config cmake ninja-build \
             clang lldb vim nano tmux htop btop ripgrep fd-find bat tree fzf \
             zsh fish neovim jq procps iproute2 iputils-ping netcat-openbsd \
-            python3 python3-pip python3-venv \
+            python3 python3-pip python3-venv pipx \
             kitty-terminfo ncurses-term \
             openjdk-21-jdk pigz \
             docker.io docker-compose-v2 \
@@ -669,7 +669,21 @@ jobs:
               echo "Codex CLI already installed; skipping installer."
             fi
 
+            # Install Tokdash in an isolated pipx environment for the remote user.
+            command -v pipx >/dev/null 2>&1 || {
+              echo "pipx is missing; the Ubuntu package installation did not provide it."
+              exit 1
+            }
+            pipx ensurepath >/dev/null 2>&1 || true
+            if ! command -v tokdash >/dev/null 2>&1; then
+              pipx install tokdash
+            else
+              echo "Tokdash is already installed; skipping pipx install."
+            fi
+
             export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+            tokdash --help >/dev/null
+            tokdash --version 2>/dev/null || true
             codex --version
             if command -v herdr >/dev/null 2>&1 && command -v claude >/dev/null 2>&1; then
               herdr integration install claude
@@ -1368,6 +1382,84 @@ jobs:
               echo
             done
           '
+
+      - name: Start Tokdash Server
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -s <<'START_TOKDASH'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+
+          TOKDASH_BIN="$(command -v tokdash)" || {
+            echo "Tokdash CLI is not installed; cannot start its dashboard server."
+            exit 1
+          }
+
+          STATE_DIR="$HOME/.local/state/pizzabi-tokdash"
+          RUN_DIR="$HOME/.local/run/pizzabi-tokdash"
+          LOG_FILE="$STATE_DIR/server.log"
+          PID_FILE="$RUN_DIR/server.pid"
+          HEALTH_URL="http://127.0.0.1:55423/"
+          mkdir -p "$STATE_DIR" "$RUN_DIR"
+          chmod 700 "$STATE_DIR" "$RUN_DIR"
+
+          tokdash_ready() {
+            curl --fail --silent --show-error --max-time 2 "$HEALTH_URL" -o /dev/null
+          }
+
+          # Preserve an already-running matching Tokdash process. Never kill an
+          # unrelated process that happens to own the dashboard port.
+          if [ -s "$PID_FILE" ]; then
+            TOKDASH_PID="$(cat "$PID_FILE")"
+            if [[ "$TOKDASH_PID" =~ ^[0-9]+$ ]] && kill -0 "$TOKDASH_PID" 2>/dev/null; then
+              if tokdash_ready; then
+                echo "Tokdash server is already running (PID $TOKDASH_PID)."
+                exit 0
+              fi
+            fi
+            rm -f "$PID_FILE"
+          fi
+
+          if tokdash_ready; then
+            echo "Tokdash is responding on port 55423, but its managed PID is unknown; leaving it untouched."
+            exit 0
+          fi
+
+          if command -v ss >/dev/null 2>&1 && ss -ltnH 'sport = :55423' | grep -q .; then
+            echo "Port 55423 is already occupied by another process; refusing to replace it."
+            ss -ltnp 'sport = :55423' || true
+            exit 1
+          fi
+
+          echo "Starting Tokdash on loopback port 55423..."
+          cd "$HOME"
+          nohup "$TOKDASH_BIN" serve --no-open >> "$LOG_FILE" 2>&1 </dev/null &
+          TOKDASH_PID="$!"
+          printf '%s\\n' "$TOKDASH_PID" > "$PID_FILE"
+
+          TOKDASH_READY=false
+          for attempt in $(seq 1 30); do
+            if tokdash_ready; then
+              TOKDASH_READY=true
+              break
+            fi
+            if ! kill -0 "$TOKDASH_PID" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$TOKDASH_READY" != true ]; then
+            echo "Tokdash server did not become ready. Recent log output:"
+            tail -80 "$LOG_FILE" 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "Tokdash server is ready at $HEALTH_URL (PID $TOKDASH_PID)."
+          echo "It listens on loopback only; access it through SSH port forwarding."
+          START_TOKDASH
 
       - name: Start Herdr Server
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
