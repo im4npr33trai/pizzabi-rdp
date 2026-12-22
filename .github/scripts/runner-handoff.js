@@ -201,16 +201,50 @@ async function waitForPredecessor({
   const startedAt = now();
   const pollMs = Math.max(1000, pollSeconds * 1000);
   let lastLogAt = 0;
+  let consecutiveStatusErrors = 0;
   if (core && typeof core.notice === "function") {
     core.notice("Handoff gate waiting for predecessor " + predecessor +
       "; hard cap=" + waitCapSeconds + "s; runner=" + runnerId + ".");
   }
 
   while (true) {
-    const runResponse = await github.rest.actions.getWorkflowRun({
-      owner, repo, run_id: Number(predecessor),
-    });
-    const run = runResponse.data || {};
+    let run;
+    try {
+      const runResponse = await github.rest.actions.getWorkflowRun({
+        owner, repo, run_id: Number(predecessor),
+      });
+      run = runResponse.data || {};
+      consecutiveStatusErrors = 0;
+    } catch (error) {
+      consecutiveStatusErrors += 1;
+      const current = now();
+      const elapsed = Math.round((current - startedAt) / 1000);
+      if (current >= deadline) {
+        output(core, "proceed", false);
+        output(core, "reason", "predecessor_status_api_timeout");
+        output(core, "gate_opened_at", new Date(current).toISOString());
+        const message = "HANDOFF NOT STARTED: GitHub could not confirm predecessor " + predecessor +
+          " status after " + elapsed + "s (gate cap " + waitCapSeconds + "s). Last API error: " +
+          error.message + ". No restore, session services, or snapshot ran. Verify the predecessor " +
+          "state and manually restart the chain only when safe.";
+        warn(core, message);
+        await recordNoOp(core, "RUNNER HANDOFF STATUS UNAVAILABLE", message);
+        return {
+          proceed: false,
+          reason: "predecessor_status_api_timeout",
+          gateOpenedAt: new Date(current).toISOString(),
+          predecessorSessionEndedAt: "",
+        };
+      }
+      if (core && typeof core.warning === "function") {
+        core.warning("Could not read predecessor " + predecessor +
+          " status (attempt " + consecutiveStatusErrors + "); gate remains closed: " +
+          error.message);
+      }
+      const remaining = deadline - current;
+      await sleep(Math.min(pollMs, remaining));
+      continue;
+    }
     if (!isRunnerWorkflow(run) || run.head_branch !== branchFromRef(context.ref)) {
       throw new Error("Declared predecessor is not an arch-remote run on the same branch.");
     }
