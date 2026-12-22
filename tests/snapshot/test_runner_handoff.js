@@ -124,6 +124,48 @@ async function testGateOutcomes() {
   assert.equal(cancelled.reason, "predecessor_cancelled");
   assert.equal(output.proceed, "false");
 
+  let transientStatusCalls = 0;
+  let transientClock = 0;
+  const transientApi = githubFor({});
+  transientApi.rest.actions.getWorkflowRun = async () => {
+    transientStatusCalls += 1;
+    if (transientStatusCalls === 1) {
+      const error = new Error("fetch failed");
+      error.status = 500;
+      throw error;
+    }
+    return { data: {
+      id: 123, run_attempt: 2, status: "in_progress", conclusion: null,
+      path: ".github/workflows/arch-remote.yml", head_branch: "Singh",
+    } };
+  };
+  const recoveredAfterApiError = await waitForPredecessor({
+    github: transientApi, context, core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123", waitCapSeconds: 5, pollSeconds: 1,
+    now: () => transientClock, sleep: async (ms) => { transientClock += ms; },
+  });
+  assert.equal(recoveredAfterApiError.proceed, false);
+  assert.equal(recoveredAfterApiError.reason, "predecessor_wait_timeout");
+  assert.equal(transientStatusCalls, 5, "transient status API errors must retry until the original deadline");
+
+  let persistentCalls = 0;
+  let persistentClock = 0;
+  const persistentApi = githubFor({});
+  persistentApi.rest.actions.getWorkflowRun = async () => {
+    persistentCalls += 1;
+    const error = new Error("GitHub API unavailable");
+    error.status = 500;
+    throw error;
+  };
+  const unavailable = await waitForPredecessor({
+    github: persistentApi, context, core, runnerId: "pizzabi-remote-01",
+    predecessorRunId: "123", waitCapSeconds: 2, pollSeconds: 1,
+    now: () => persistentClock, sleep: async (ms) => { persistentClock += ms; },
+  });
+  assert.equal(unavailable.proceed, false);
+  assert.equal(unavailable.reason, "predecessor_status_api_timeout");
+  assert.equal(persistentCalls, 2);
+
   let clock = 0;
   let noOpSummary = "";
   const timeoutCore = {
