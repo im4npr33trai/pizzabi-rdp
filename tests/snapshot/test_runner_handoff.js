@@ -146,7 +146,7 @@ async function testGateOutcomes() {
   });
   assert.equal(recoveredAfterApiError.proceed, false);
   assert.equal(recoveredAfterApiError.reason, "predecessor_wait_timeout");
-  assert.equal(transientStatusCalls, 5, "transient status API errors must retry until the original deadline");
+  assert.equal(transientStatusCalls, 6, "the gate should make its final status check at the deadline after recovering");
 
   let persistentCalls = 0;
   let persistentClock = 0;
@@ -164,7 +164,7 @@ async function testGateOutcomes() {
   });
   assert.equal(unavailable.proceed, false);
   assert.equal(unavailable.reason, "predecessor_status_api_timeout");
-  assert.equal(persistentCalls, 2);
+  assert.equal(persistentCalls, 3, "persistent API failures should be retried through the deadline");
 
   let clock = 0;
   let noOpSummary = "";
